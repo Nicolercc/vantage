@@ -41,8 +41,11 @@ export function distanceKm(a: LatLng, b: LatLng): number {
 
 const keyOf = (place: string) => place.toLowerCase().replace(/\s+/g, " ").trim();
 
-/** What a lookup may still spend: the brief stops waiting at `deadline`, and `signal` aborts then. */
-type Budget = { deadline: number; signal: AbortSignal };
+/**
+ * What a lookup may still spend: the brief stops waiting at `deadline`, and `signal` aborts then.
+ * `privateText`: the brief rests on pasted text, so place names (written from it) stay out of the logs.
+ */
+type Budget = { deadline: number; signal: AbortSignal; privateText?: boolean };
 
 /** The brief stopped waiting before this lookup could run. */
 class TooLate extends Error {}
@@ -104,12 +107,12 @@ export async function locate(
     found = await lookup(name, budget);
   } catch (err) {
     if (err instanceof TooLate || budget.signal.aborted) return UNKNOWN;
-    logger.warn({ err, place: name }, "geocoder unavailable; place left off the map");
+    logger.warn({ err, place: budget.privateText ? undefined : name }, "geocoder unavailable; place left off the map");
     return UNKNOWN;
   }
   if (!found) return UNKNOWN;
   if (distanceKm(found, modelGuess) > MAX_DISAGREEMENT_KM) {
-    logger.info({ place: name, found, modelGuess }, "geocoder and model disagree; place left off the map");
+    logger.info({ place: budget.privateText ? undefined : name, found, modelGuess }, "geocoder and model disagree; place left off the map");
     return UNKNOWN;
   }
   return found;
@@ -125,10 +128,10 @@ const joinPlace = (...parts: Array<string | null | undefined>) =>
   parts.map((p) => (p ?? "").trim()).filter(Boolean).join(", ");
 
 /** Replace every coordinate in a brief with a geocoded one, or with unknown. */
-export async function locateBrief<T extends BriefPlaces>(brief: T, signal: AbortSignal = NEVER): Promise<T> {
+export async function locateBrief<T extends BriefPlaces>(brief: T, signal: AbortSignal = NEVER, privateText = false): Promise<T> {
   // At the deadline, queued lookups give up their turn and running ones are aborted.
   const stop = new AbortController();
-  const budget: Budget = { deadline: Date.now() + GEOCODER_BUDGET_MS, signal: AbortSignal.any([stop.signal, signal]) };
+  const budget: Budget = { deadline: Date.now() + GEOCODER_BUDGET_MS, signal: AbortSignal.any([stop.signal, signal]), privateText };
   const timer = setTimeout(() => stop.abort(new TooLate()), GEOCODER_BUDGET_MS);
   timer.unref();
   const guess = (l: Located): LatLng | Unknown =>
