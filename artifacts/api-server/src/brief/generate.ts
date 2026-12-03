@@ -121,7 +121,13 @@ async function generateOnce(coverage: Coverage, userMessage: string, onProgress:
   // Second check: another model reads each claim against its quotes.
   onProgress({ type: "stage", stage: "checking" });
   const verified = await verifyClaims([quoted.keyFacts.kept, quoted.agreements.kept, quoted.differences.kept], coverage.sources, briefId, signal);
-  if (verified.removed.length > 0) logger.info({ removed: verified.removed }, "claims removed by the verifier");
+  // Counts and verdicts only: a removed claim's words, and the verifier's reason,
+  // can come from an article the reader pasted, which is never stored or logged.
+  if (verified.removed.length > 0) {
+    const verdicts: Record<string, number> = {};
+    for (const r of verified.removed) verdicts[r.verdict] = (verdicts[r.verdict] ?? 0) + 1;
+    logger.info({ removed: verified.removed.length, verdicts }, "claims removed by the verifier");
+  }
   // Pasted text is checked against but never sent back or stored, so a quote
   // from it is withheld. (An article supplied by link is public and is quoted.)
   const privateIds = new Set(coverage.sources.filter((src) => src.kind === "article" && src.url === null).map((src) => src.id));
@@ -206,7 +212,9 @@ async function generateOnce(coverage: Coverage, userMessage: string, onProgress:
   ]);
   const checked = ExploreConflictResponse.safeParse({ ...candidate, glossary });
   if (!checked.success) {
-    throw new Error(`brief failed contract: ${checked.error.issues.slice(0, 5).map((i) => `${i.path.join(".")} ${i.message}`).join("; ")}`);
+    // Field paths and issue codes only: zod's messages quote the rejected value,
+    // which can be text from an article the reader pasted, and this error is logged.
+    throw new Error(`brief failed contract: ${checked.error.issues.slice(0, 5).map((i) => `${i.path.join(".")} ${i.code}`).join("; ")}`);
   }
   if (!checked.data.headline.trim() || !checked.data.summary.trim()) {
     throw new Error("brief has an empty headline or summary");
@@ -308,7 +316,8 @@ export async function generateFromCoverage(
       onProgress({ type: "stage", stage: "locating" });
       logger.info({ sources: coverage.sources.length, attempt, ...stats.usage, claimsKept: stats.claimsKept }, "brief generated");
       // The model's coordinates are a guess; the map shows only looked-up places.
-      return { brief: await locateBrief(brief, signal), stats: { ...stats, attempts: attempt } satisfies GenerationStats };
+      const pasted = coverage.sources.some((src) => src.kind === "article" && src.url === null);
+      return { brief: await locateBrief(brief, signal, pasted), stats: { ...stats, attempts: attempt } satisfies GenerationStats };
     } catch (err) {
       if (signal.aborted) throw timedOut();
       if (err instanceof AppError) {

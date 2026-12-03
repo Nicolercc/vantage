@@ -68,7 +68,14 @@ export function extractJSON(text: string): object {
   }
   
   const jsonStr = cleaned.substring(startIdx, endIdx);
-  return JSON.parse(jsonStr);
+  try {
+    return JSON.parse(jsonStr);
+  } catch {
+    // The engine's message quotes the text around the fault, and that text can
+    // come from an article the reader pasted. Errors here get logged, so say
+    // only what went wrong.
+    throw new Error(`Malformed JSON: model answer of ${jsonStr.length} characters did not parse`);
+  }
 }
 
 /**

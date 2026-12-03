@@ -9,6 +9,7 @@ vi.mock("@workspace/integrations-anthropic-ai", () => ({
 }));
 
 import app from "../app";
+import { logger } from "../lib/logger";
 import { SYSTEM_PROMPT } from "./prompt";
 
 const REFUSED = "12 trucks carrying food were refused access to El Fasher";
@@ -51,6 +52,24 @@ describe("second-model check of claims", () => {
     expect(res.body.keyFacts.map((k: { support: string }) => k.support)).toEqual(["verified", "verified"]);
     expect(res.body.verification).toEqual({ status: "verified", checked: 2, removed: 0, corrected: 0 });
     expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it("logs removed claims as counts and verdicts, never their words or the verifier's reasons", async () => {
+    // A claim from a pasted article is written from the reader's text, and the
+    // verifier's reason often quotes it. Neither may reach the logs.
+    const info = vi.spyOn(logger, "info");
+    const why = "The source says trucks were refused access, not that convoys were blocked by the army.";
+    models([{ n: 1, verdict: "supported" }, { n: 2, verdict: "unsupported", why }]);
+    expect((await explore()).status).toBe(200);
+    const call = info.mock.calls.find(([, msg]) => msg === "claims removed by the verifier");
+    expect(call).toBeDefined();
+    expect(call![0]).toEqual({ removed: 1, verdicts: { unsupported: 1 } });
+    const logged = JSON.stringify(info.mock.calls);
+    const words = "Aid convoys were blocked outside El Fasher by the army.";
+    for (const text of [words, why]) {
+      for (let i = 0; i + 20 <= text.length; i += 1) expect(logged).not.toContain(text.slice(i, i + 20));
+    }
+    info.mockRestore();
   });
 
   it("removes a claim that is only partly supported or unsupported", async () => {
