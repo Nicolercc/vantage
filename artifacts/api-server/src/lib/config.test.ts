@@ -117,4 +117,69 @@ describe("configuration", () => {
       expect(loadConfig({ ...base, TRENDING_PREGENERATE: "1.5" }).problems).toEqual(['TRENDING_PREGENERATE must be a whole number from 0 to 8; got "1.5"']);
     });
   });
+
+  describe("Datadog telemetry", () => {
+    it("is off by default, with the design doc's defaults", () => {
+      const { config, problems } = loadConfig(base);
+      expect(problems).toEqual([]);
+      expect(config.telemetry).toEqual({
+        enabled: false,
+        apiKeyPresent: false,
+        site: "datadoghq.com",
+        mlApp: "vantage",
+        env: "production",
+        version: null,
+        monthlySpans: 36_000,
+      });
+      expect(config.grading).toEqual({ sampleRate: 0, dailyMax: 0 });
+    });
+
+    it("stops when it is on without an API key, and starts with one", () => {
+      expect(loadConfig({ ...base, DD_LLMOBS_ENABLED: "true" }).problems).toEqual(["DD_LLMOBS_ENABLED is on but DD_API_KEY is not set"]);
+      const { config, problems } = loadConfig({ ...base, DD_LLMOBS_ENABLED: "true", DD_API_KEY: "dd-key" });
+      expect(problems).toEqual([]);
+      expect(config.telemetry).toMatchObject({ enabled: true, apiKeyPresent: true });
+    });
+
+    it("never keeps or echoes the API key", () => {
+      const key = "dd-secret-key-value-0123456789";
+      const runs = [
+        loadConfig({ ...base, DD_LLMOBS_ENABLED: "true", DD_API_KEY: key }),
+        loadConfig({ ...base, DD_LLMOBS_ENABLED: "maybe", DD_API_KEY: key, DD_SITE: "not a site" }),
+      ];
+      expect(runs[1]!.problems.length).toBeGreaterThan(0);
+      for (const run of runs) expect(JSON.stringify(run)).not.toContain(key);
+    });
+
+    it("takes its own settings", () => {
+      const { config, problems } = loadConfig({
+        ...base,
+        DD_SITE: "datadoghq.eu",
+        DD_LLMOBS_ML_APP: "vantage-eval",
+        DD_ENV: "staging",
+        DD_VERSION: "abc123",
+        DD_LLMOBS_MONTHLY_SPANS: "1000",
+        GRADE_SAMPLE_RATE: "0.05",
+        GRADE_DAILY_MAX: "20",
+      });
+      expect(problems).toEqual([]);
+      expect(config.telemetry).toMatchObject({ site: "datadoghq.eu", mlApp: "vantage-eval", env: "staging", version: "abc123", monthlySpans: 1000 });
+      expect(config.grading).toEqual({ sampleRate: 0.05, dailyMax: 20 });
+    });
+
+    it("names each bad value", () => {
+      const { problems } = loadConfig({
+        ...base,
+        DD_LLMOBS_ENABLED: "maybe",
+        DD_SITE: "not a site",
+        DD_LLMOBS_ML_APP: "vantage app",
+        DD_LLMOBS_MONTHLY_SPANS: "0",
+        GRADE_SAMPLE_RATE: "1.5",
+        GRADE_DAILY_MAX: "-1",
+      });
+      for (const name of ["DD_LLMOBS_ENABLED", "DD_SITE", "DD_LLMOBS_ML_APP", "DD_LLMOBS_MONTHLY_SPANS", "GRADE_SAMPLE_RATE", "GRADE_DAILY_MAX"]) {
+        expect(problems.join("\n")).toContain(name);
+      }
+    });
+  });
 });
