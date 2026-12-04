@@ -30,7 +30,8 @@ async function resolveArticle(article: string | undefined, url: string | undefin
   };
 }
 
-const briefFor = (req: Request, resolved: Resolved): Promise<StoredBrief> => briefForState(briefState(req), resolved);
+const briefFor = (req: Request, resolved: Resolved): Promise<StoredBrief> =>
+  briefForState(briefState(req), resolved, { requestId: String(req.id ?? "") || undefined });
 
 /**
  * A brief as sent to a reader, with whether its link will outlive this

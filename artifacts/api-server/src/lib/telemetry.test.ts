@@ -264,3 +264,13 @@ describe("tags", () => {
     expect([ok, bad]).toHaveLength(2);
   });
 });
+
+describe("telling a cancelled span from a failed one", () => {
+  it("never throws while reading the error", async () => {
+    const { isAbort } = await import("./telemetry");
+    const hostile = new Error("x");
+    Object.defineProperty(hostile, "name", { get() { throw new Error("replacement"); } });
+    expect(isAbort(hostile)).toBe(false);
+    expect(isAbort(new DOMException("stop", "AbortError"))).toBe(true);
+  });
+});

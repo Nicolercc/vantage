@@ -3,6 +3,8 @@ import { upgradeStoredBrief } from "./upgrade";
 import type { BriefState } from "../lib/brief-state";
 import type { StoredBrief } from "../lib/brief-store";
 import { invalidInput } from "../lib/errors";
+import { getMetrics } from "../lib/metrics";
+import { METRICS } from "./signal-names";
 
 export type Resolved = { key: string; input: BriefInput };
 
@@ -25,6 +27,8 @@ type Options = {
    * already under way, spends nothing.
    */
   background?: { allowance: () => Promise<boolean> };
+  /** The request asking, for the trace of a brief it starts. */
+  requestId?: string;
 };
 
 /**
@@ -33,13 +37,18 @@ type Options = {
  */
 export function briefFor(state: BriefState, { key, input }: Resolved, options: Options = {}): Promise<StoredBrief> {
   const { cache, cacheTtlMs, gate, store, progress } = state;
+  // A served brief makes no trace; it is counted, so hit rates sit beside generation rates.
+  if (cache.peek(key) !== undefined) getMetrics().count(METRICS.briefServed, 1, { source: "cache" });
   return cache.getOrCreate(key, async () => {
     const saved = await store.latest(key, cacheTtlMs);
-    if (saved) return upgradeStoredBrief(saved);
+    if (saved) {
+      getMetrics().count(METRICS.briefServed, 1, { source: "store" });
+      return upgradeStoredBrief(saved);
+    }
     const generate = async () => {
       progress.open(key);
       try {
-        const brief = await buildBrief(input, (event) => progress.publish(key, event));
+        const brief = await buildBrief(input, (event) => progress.publish(key, event), { requestId: options.requestId });
         await store.save(key, brief);
         return brief;
       } finally {
