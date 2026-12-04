@@ -43,3 +43,13 @@ services:
         value: claude-haiku-4-5-20251001
       - key: GEOCODER_USER_AGENT
         value: Vantage/1.0 (+https://conflict-analysis-vantage.vercel.app)
+      # Datadog LLM Observability. Off until the privacy processor lands; turning
+      # it on also needs DD_API_KEY, which is set in the dashboard and never logged.
+      - key: DD_LLMOBS_ENABLED
+        value: "false"
+      - key: DD_API_KEY
+        sync: false
+      - key: DD_SITE
+        value: datadoghq.com
+      - key: DD_LLMOBS_ML_APP
+        value: vantage

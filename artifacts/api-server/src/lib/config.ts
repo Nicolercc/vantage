@@ -33,6 +33,20 @@ export type Config = {
   };
   /** US dollars per million tokens, by model id. A model not listed has no cost recorded. */
   modelPrices: Record<string, { input: number; output: number }>;
+  /** Datadog LLM Observability. Optional: off, or failing, leaves the brief exactly as it is. */
+  telemetry: {
+    enabled: boolean;
+    /** Whether DD_API_KEY is present. The key itself is read by dd-trace and never kept here. */
+    apiKeyPresent: boolean;
+    site: string;
+    mlApp: string;
+    env: string;
+    version: string | null;
+    /** Export cap per UTC month, in LLM spans. */
+    monthlySpans: number;
+  };
+  /** Shadow grading of served briefs (pasted ones never). Off unless both are set. */
+  grading: { sampleRate: number; dailyMax: number };
 };
 
 type Env = Record<string, string | undefined>;
@@ -144,6 +158,32 @@ export function loadConfig(env: Env = process.env): { config: Config; problems: 
     dailyMax: positive("TRENDING_DAILY_MAX", 24),
   };
 
+  const telemetryEnabled = flag("DD_LLMOBS_ENABLED");
+  const apiKeyPresent = Boolean(env["DD_API_KEY"]?.trim());
+  if (telemetryEnabled && !apiKeyPresent) problems.push("DD_LLMOBS_ENABLED is on but DD_API_KEY is not set");
+  const site = env["DD_SITE"]?.trim() || "datadoghq.com";
+  if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(site)) problems.push("DD_SITE must be a Datadog site such as datadoghq.com or datadoghq.eu");
+  const mlApp = env["DD_LLMOBS_ML_APP"]?.trim() || "vantage";
+  if (!/^[a-zA-Z0-9._-]+$/.test(mlApp)) problems.push("DD_LLMOBS_ML_APP may use only letters, digits, dots, dashes and underscores");
+  const telemetry = {
+    enabled: telemetryEnabled,
+    apiKeyPresent,
+    site,
+    mlApp,
+    env: env["DD_ENV"]?.trim() || nodeEnv,
+    version: env["DD_VERSION"]?.trim() || null,
+    monthlySpans: positive("DD_LLMOBS_MONTHLY_SPANS", 36_000),
+  };
+
+  let sampleRate = 0;
+  const rawRate = env["GRADE_SAMPLE_RATE"];
+  if (rawRate !== undefined && rawRate.trim() !== "") {
+    const n = Number(rawRate);
+    if (!Number.isFinite(n) || n < 0 || n > 1) problems.push(`GRADE_SAMPLE_RATE must be a number from 0 to 1; got "${rawRate}"`);
+    else sampleRate = n;
+  }
+  const grading = { sampleRate, dailyMax: wholeBetween("GRADE_DAILY_MAX", 0, 10_000, 0) };
+
   let modelPrices = DEFAULT_PRICES;
   if (env["MODEL_PRICES"]?.trim()) {
     try {
@@ -173,6 +213,8 @@ export function loadConfig(env: Env = process.env): { config: Config; problems: 
       },
       trending,
       modelPrices,
+      telemetry,
+      grading,
     },
     problems,
     warnings,

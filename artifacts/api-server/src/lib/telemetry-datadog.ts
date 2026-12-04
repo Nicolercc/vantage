@@ -1,0 +1,183 @@
+import { logger } from "./logger";
+import {
+  spanContext,
+  toSpan,
+  toSpanOutput,
+  type LlmResult,
+  type SpanInput,
+  type SpanKind,
+  type SpanRef,
+  type Tags,
+  type Telemetry,
+  type TrustSignal,
+} from "./telemetry";
+
+/** The part of `tracer.llmobs` this adapter uses, so tests can pass a fake. */
+export type LlmObs = {
+  trace<T>(options: { kind: SpanKind; name: string; modelName?: string; modelProvider?: string }, fn: (span: unknown) => T): T;
+  annotate(span: unknown, options: { inputData?: unknown; outputData?: unknown; metrics?: Record<string, number>; tags?: Record<string, unknown> }): void;
+  exportSpan(span?: unknown): { spanId: string; traceId: string };
+  submitEvaluation(
+    spanContext: { spanId: string; traceId: string },
+    options: { label: string; metricType: "score" | "categorical"; value: string | number; mlApp?: string },
+  ): void;
+  flush(): void;
+};
+
+/** Spans kept for a later grade. Grading finishes within seconds, so a small window is enough. */
+const EXPORTED_MAX = 1_000;
+const LOG_EVERY_MS = 60_000;
+
+let nextId = 1;
+
+const isAbort = (err: unknown) => err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError");
+
+/** Never lets reading an error replace it. */
+function errorClass(err: unknown): string {
+  try {
+    return err instanceof Error ? err.constructor.name : typeof err;
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * Telemetry exported through `dd-trace`'s LLM Observability SDK.
+ *
+ * The SDK is treated as unreliable: a failure in it is logged at most once a
+ * minute and never reaches the brief. `fn` runs exactly once whatever the SDK
+ * does, and its value or error comes back unchanged. The SDK never sees a
+ * rejection: it would record the error's message, and an SDK error's message
+ * can echo the request. Outcomes are recorded as a tag and a class name instead.
+ */
+export class DatadogTelemetry implements Telemetry {
+  private exported = new Map<string, { spanId: string; traceId: string }>();
+  private lastLogged = -Infinity;
+
+  constructor(
+    private readonly llmobs: LlmObs,
+    private readonly options: { mlApp?: string; now?: () => number; flushWaitMs?: number } = {},
+  ) {}
+
+  /** Logs a failure in the SDK, at most once a minute. Class only: the message can echo span data. */
+  private fail(where: string, err: unknown): void {
+    const now = (this.options.now ?? Date.now)();
+    if (now - this.lastLogged < LOG_EVERY_MS) return;
+    this.lastLogged = now;
+    logger.error({ where, errorClass: errorClass(err) }, "telemetry: Datadog SDK failed; the brief is unaffected");
+  }
+
+  private safe(where: string, fn: () => void): void {
+    try {
+      fn();
+    } catch (err) {
+      this.fail(where, err);
+    }
+  }
+
+  private async open<T>(
+    kind: SpanKind,
+    name: string,
+    tags: Tags,
+    body: (span: unknown, ref: SpanRef) => Promise<T>,
+    model?: string,
+  ): Promise<T> {
+    const store = spanContext.getStore();
+    const ref: SpanRef = Object.freeze({ id: `dd-${nextId++}`, kind, name });
+    // input_kind comes from the async context only: a caller's tag must not stand in for it.
+    const { input_kind: _ignored, ...rest } = tags;
+    const spanTags = { ...rest, ...(store?.inputKind ? { input_kind: store.inputKind } : {}) };
+
+    let outcome: Promise<T> | undefined;
+    // Once only: an SDK that calls back twice must not run the work twice.
+    const start = (span: unknown) => {
+      // async: a synchronous throw from the work becomes this promise's rejection, so it can never
+      // reach the SDK as a throw (which could call back again) or leave outcome unset.
+      outcome ??= spanContext.run({ ...store, parent: ref }, async () => body(span, ref));
+      return outcome;
+    };
+
+    try {
+      const traced: unknown = this.llmobs.trace({ kind, name, ...(model ? { modelName: model, modelProvider: "anthropic" } : {}) }, (span) => {
+        this.safe("annotate", () => this.llmobs.annotate(span, { tags: spanTags }));
+        this.safe("export", () => this.remember(ref, this.llmobs.exportSpan(span)));
+        // The SDK ends the span when this settles; it always resolves, so no error message reaches it.
+        return start(span).then(
+          () => this.safe("annotate", () => this.llmobs.annotate(span, { tags: { outcome: "ok" } })),
+          (err: unknown) =>
+            this.safe("annotate", () =>
+              this.llmobs.annotate(span, { tags: { outcome: isAbort(err) ? "cancelled" : "error", error_class: errorClass(err) } }),
+            ),
+        );
+      });
+      // The SDK's own promise ends the span; if that code fails, it must not become an unhandled rejection.
+      if (traced && typeof (traced as Promise<unknown>).then === "function") {
+        (traced as Promise<unknown>).then(undefined, (err: unknown) => this.fail("trace", err));
+      }
+    } catch (err) {
+      this.fail("trace", err);
+    }
+    // The SDK failed before calling back: run the work untraced, still inside the seam's context.
+    return outcome ?? start(undefined);
+  }
+
+  private remember(ref: SpanRef, ctx: { spanId: string; traceId: string }): void {
+    if (this.exported.size >= EXPORTED_MAX) this.exported.delete(this.exported.keys().next().value as string);
+    this.exported.set(ref.id, ctx);
+  }
+
+  workflow<T>(name: string, tags: Tags, fn: (span: SpanRef) => Promise<T>): Promise<T> {
+    return this.open("workflow", name, tags, (_span, ref) => fn(ref));
+  }
+  task<T>(name: string, tags: Tags, fn: () => Promise<T>): Promise<T> {
+    return this.open("task", name, tags, () => fn());
+  }
+  tool<T>(name: string, tags: Tags, fn: () => Promise<T>): Promise<T> {
+    return this.open("tool", name, tags, () => fn());
+  }
+  llm<T>(call: { name: string; model: string; input: SpanInput }, fn: () => Promise<LlmResult<T>>): Promise<T> {
+    return this.open(
+      "llm",
+      call.name,
+      { model: call.model },
+      async (span) => {
+        const result = await fn();
+        if (span !== undefined) {
+          this.safe("annotate", () => {
+            const output = toSpanOutput(result.output);
+            this.llmobs.annotate(span, {
+              inputData: [{ role: "user", content: JSON.stringify(toSpan(call.input)) }],
+              ...(output !== undefined ? { outputData: [{ role: "assistant", content: output }] } : {}),
+              ...(result.usage ? { metrics: { inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens } } : {}),
+            });
+          });
+        }
+        return result.value;
+      },
+      call.model,
+    );
+  }
+  evaluate(target: SpanRef, signals: TrustSignal[]): void {
+    const ctx = this.exported.get(target.id);
+    if (!ctx) return;
+    for (const signal of signals) {
+      this.safe("evaluate", () =>
+        this.llmobs.submitEvaluation(ctx, {
+          label: signal.name,
+          metricType: typeof signal.value === "number" ? "score" : "categorical",
+          value: signal.value,
+          ...(this.options.mlApp ? { mlApp: this.options.mlApp } : {}),
+        }),
+      );
+    }
+  }
+  /**
+   * The SDK's flush starts the send and returns at once. Waiting a moment
+   * lets the last batch leave before the process exits; the caller caps it.
+   */
+  async flush(): Promise<void> {
+    this.safe("flush", () => this.llmobs.flush());
+    const wait = this.options.flushWaitMs ?? 1_500;
+    if (wait > 0) await new Promise<void>((resolve) => setTimeout(resolve, wait).unref());
+  }
+}

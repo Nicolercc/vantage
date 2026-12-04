@@ -242,11 +242,17 @@ describe("toSpan", () => {
     });
   });
 
-  it("withholds text when the input kind is pasted or missing", () => {
+  it("withholds text, topic and source URLs when the input kind is pasted or missing", () => {
     for (const out of [withInputKind("pasted", () => toSpan(input())), toSpan(input())]) {
       expect(out.sources).toHaveLength(1);
-      expect(out.sources[0]!.text).toBe("");
+      expect(out.sources[0]).toMatchObject({ id: "S1", publisher: "Outlet", url: "", text: "" });
+      expect(out.topic).toBeNull();
     }
+  });
+
+  it("sends source URLs without their query string or fragment", () => {
+    const out = withInputKind("topic", () => toSpan({ ...input(), sources: [{ ...input().sources[0]!, url: "https://example.org/a?token=abc&q=reader#top" }] }));
+    expect(out.sources[0]!.url).toBe("https://example.org/a");
   });
 });
 
