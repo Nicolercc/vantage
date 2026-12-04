@@ -1,10 +1,11 @@
 import {
+  isAbort,
   spanContext,
   toSpan,
   toSpanOutput,
   type ExportedInput,
+  type LlmCall,
   type LlmResult,
-  type SpanInput,
   type SpanKind,
   type SpanRef,
   type Tags,
@@ -19,6 +20,7 @@ export type RecordedSpan = {
   tags: Tags;
   input?: ExportedInput;
   output?: string;
+  usage?: { inputTokens: number; outputTokens: number };
   /** Class name only: an SDK error's message can echo the request. */
   error?: { class: string };
   children: RecordedSpan[];
@@ -43,6 +45,8 @@ export class RecordingTelemetry implements Telemetry {
   evaluations: RecordedEvaluation[] = [];
   flushed = 0;
   private byId = new Map<string, RecordedSpan>();
+  /** As in Datadog, a finished span takes no more tags. */
+  private openIds = new Set<string>();
 
   private async open<T>(kind: SpanKind, name: string, tags: Tags, run: (ref: SpanRef, span: RecordedSpan) => Promise<T>): Promise<T> {
     const store = spanContext.getStore();
@@ -54,11 +58,18 @@ export class RecordingTelemetry implements Telemetry {
     const parent = store?.parent ? this.byId.get(store.parent.id) : undefined;
     (parent ? parent.children : this.roots).push(span);
     this.byId.set(ref.id, span);
+    this.openIds.add(ref.id);
     try {
-      return await spanContext.run({ ...store, parent: ref }, () => run(ref, span));
+      const value = await spanContext.run({ ...store, parent: ref }, () => run(ref, span));
+      span.tags.outcome = "ok";
+      return value;
     } catch (err) {
+      // As the Datadog adapter records it.
+      span.tags.outcome = isAbort(err) ? "cancelled" : "error";
       span.error = { class: errorClass(err) };
       throw err;
+    } finally {
+      this.openIds.delete(ref.id);
     }
   }
 
@@ -71,8 +82,8 @@ export class RecordingTelemetry implements Telemetry {
   tool<T>(name: string, tags: Tags, fn: () => Promise<T>): Promise<T> {
     return this.open("tool", name, tags, () => fn());
   }
-  llm<T>(call: { name: string; model: string; input: SpanInput }, fn: () => Promise<LlmResult<T>>): Promise<T> {
-    return this.open("llm", call.name, { model: call.model }, async (_ref, span) => {
+  llm<T>(call: LlmCall, fn: () => Promise<LlmResult<T>>): Promise<T> {
+    return this.open("llm", call.name, { ...call.tags, model: call.model }, async (_ref, span) => {
       // Recording must never stop the work: a bad input leaves the span without one, and fn still runs.
       try {
         span.input = toSpan(call.input);
@@ -81,8 +92,16 @@ export class RecordingTelemetry implements Telemetry {
       }
       const result = await fn();
       span.output = toSpanOutput(result.output);
+      span.usage = result.usage;
       return result.value;
     });
+  }
+  tag(tags: Tags): void {
+    const parent = spanContext.getStore()?.parent;
+    const span = parent && this.openIds.has(parent.id) ? this.byId.get(parent.id) : undefined;
+    if (!span) return;
+    const { input_kind: _ignored, ...rest } = tags;
+    Object.assign(span.tags, rest);
   }
   evaluate(target: SpanRef, signals: TrustSignal[]): void {
     this.evaluations.push({ target, signals });
@@ -106,5 +125,6 @@ export class RecordingTelemetry implements Telemetry {
     this.evaluations = [];
     this.flushed = 0;
     this.byId.clear();
+    this.openIds.clear();
   }
 }

@@ -104,11 +104,25 @@ export function toSpanOutput(output: string | undefined): string | undefined {
 export type LlmResult<T> = { value: T; output?: string; usage?: { inputTokens: number; outputTokens: number } };
 export type TrustSignal = { name: SignalName; value: number | string };
 
+export type LlmCall = { name: string; model: string; input: SpanInput; tags?: Tags };
+
+/** A cancelled span is one whose work was aborted: by a deadline, or because nobody needs its answer any more. */
+export function isAbort(err: unknown): boolean {
+  // Reading an error must never replace it: a throwing `name` getter counts as not an abort.
+  try {
+    return err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError");
+  } catch {
+    return false;
+  }
+}
+
 export interface Telemetry {
   workflow<T>(name: string, tags: Tags, fn: (span: SpanRef) => Promise<T>): Promise<T>;
   task<T>(name: string, tags: Tags, fn: () => Promise<T>): Promise<T>;
   tool<T>(name: string, tags: Tags, fn: () => Promise<T>): Promise<T>;
-  llm<T>(call: { name: string; model: string; input: SpanInput }, fn: () => Promise<LlmResult<T>>): Promise<T>;
+  llm<T>(call: LlmCall, fn: () => Promise<LlmResult<T>>): Promise<T>;
+  /** Adds tags to the innermost open span, for what is only known once its work has run. Never throws. */
+  tag(tags: Tags): void;
   /** Explicit target: grading can finish after the work. */
   evaluate(target: SpanRef, signals: TrustSignal[]): void;
   flush(): Promise<void>;
@@ -143,9 +157,10 @@ export class NoopTelemetry implements Telemetry {
   tool<T>(_name: string, _tags: Tags, fn: () => Promise<T>): Promise<T> {
     return fn();
   }
-  async llm<T>(_call: { name: string; model: string; input: SpanInput }, fn: () => Promise<LlmResult<T>>): Promise<T> {
+  async llm<T>(_call: LlmCall, fn: () => Promise<LlmResult<T>>): Promise<T> {
     return (await fn()).value;
   }
+  tag(): void {}
   evaluate(): void {}
   async flush(): Promise<void> {}
 }

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { anthropic } from "@workspace/integrations-anthropic-ai";
 import { ExploreConflictResponse } from "@workspace/api-zod";
 import { newBriefId } from "../lib/brief-store";
@@ -5,6 +6,7 @@ import { AppError } from "../lib/errors";
 import { recordModelCall } from "../lib/ledger";
 import { classifyModelError, noteModelFailure, noteModelSuccess } from "../lib/model-health";
 import { logger } from "../lib/logger";
+import { getTelemetry, withInputKind, type InputKind, type SpanInput } from "../lib/telemetry";
 import { NEVER, until } from "./abort";
 import { GEOCODER_BUDGET_MS, locateBrief } from "./geocode";
 import { extractJSON, normalizeLatLng, tryExtractJsonFallback, uniqueActors, normalizeGlossary } from "./json";
@@ -38,6 +40,19 @@ export const BRIEF_DEADLINE_MS =
   GEOCODER_BUDGET_MS +
   5_000;
 
+/** The writer prompt's version, for traces: changes whenever the prompt does. */
+export const WRITER_PROMPT_VERSION = createHash("sha256").update(SYSTEM_PROMPT).digest("hex").slice(0, 8);
+
+/** What the writer span describes: the prompt's version, the topic and the sources, never the prompt itself. */
+const writerInput = (coverage: Coverage, topic: string): SpanInput => ({
+  promptVersion: WRITER_PROMPT_VERSION,
+  topic,
+  sources: coverage.sources.map((s) => ({ id: s.id, publisher: s.publisher, url: s.url ?? "", text: s.text })),
+});
+
+/** Why claims were dropped, as kinds only: some reasons quote the claim's figures, which can come from pasted text. */
+const reasonKinds = (dropped: string[]) => [...new Set(dropped.map((r) => r.split(":", 1)[0]!.replace(/\d+/g, "N")))].sort().join("; ");
+
 const timedOut = () => new AppError(504, "TIMED_OUT", "This brief took too long to prepare. Please try again.");
 
 const providerUnavailable = (cause: unknown) =>
@@ -57,20 +72,38 @@ export type GenerationStats = {
 };
 
 /** One model call, parsed and checked against the evidence and the response contract. */
-async function generateOnce(coverage: Coverage, userMessage: string, onProgress: OnProgress, signal: AbortSignal, briefId: string) {
+async function generateOnce(
+  coverage: Coverage,
+  userMessage: string,
+  onProgress: OnProgress,
+  signal: AbortSignal,
+  briefId: string,
+  span: { topic: string; attempt: number },
+) {
   const started = Date.now();
   let message;
   try {
-    message = await anthropic.messages.create(
-      {
-        model: BRIEF_MODEL,
-        max_tokens: 6000,
-        system: SYSTEM_PROMPT,
-        messages: [{ role: "user", content: userMessage }],
+    message = await getTelemetry().llm(
+      { name: "writer", model: BRIEF_MODEL, tags: { attempt: span.attempt }, input: writerInput(coverage, span.topic) },
+      async () => {
+        const reply = await anthropic.messages.create(
+          {
+            model: BRIEF_MODEL,
+            max_tokens: 6000,
+            system: SYSTEM_PROMPT,
+            messages: [{ role: "user", content: userMessage }],
+          },
+          // One attempt with a hard deadline: a reader should get an answer or a
+          // "try again" within about a minute, never wait out silent retries.
+          { timeout: MODEL_TIMEOUT_MS, maxRetries: 0, signal: until(signal, MODEL_TIMEOUT_MS + ABORT_GRACE_MS) },
+        );
+        const text = reply.content[0];
+        return {
+          value: reply,
+          output: text?.type === "text" ? text.text : undefined,
+          usage: { inputTokens: reply.usage?.input_tokens ?? 0, outputTokens: reply.usage?.output_tokens ?? 0 },
+        };
       },
-      // One attempt with a hard deadline: a reader should get an answer or a
-      // "try again" within about a minute, never wait out silent retries.
-      { timeout: MODEL_TIMEOUT_MS, maxRetries: 0, signal: until(signal, MODEL_TIMEOUT_MS + ABORT_GRACE_MS) },
     );
   } catch (err) {
     recordModelCall({ briefId, purpose: "writer", model: BRIEF_MODEL, inputTokens: 0, outputTokens: 0, ms: Date.now() - started, ok: false });
@@ -109,13 +142,18 @@ async function generateOnce(coverage: Coverage, userMessage: string, onProgress:
 
   // First check, no model: every quote is really in its source, and the claim's
   // figures are in its quotes. A comparison needs quotes from two sources.
-  const quoted = {
-    // More candidates than will be shown: some will not survive the second check.
-    keyFacts: checkClaims(parsed["keyFacts"], coverage.sources, 9),
-    agreements: checkClaims(rawCoverage["agreements"], coverage.sources, 3, 2),
-    differences: checkClaims(rawCoverage["differences"], coverage.sources, 3, 2),
-  };
-  const dropped = [...quoted.keyFacts.dropped, ...quoted.agreements.dropped, ...quoted.differences.dropped];
+  const { quoted, dropped } = await getTelemetry().task("quote-checks", {}, async () => {
+    const quoted = {
+      // More candidates than will be shown: some will not survive the second check.
+      keyFacts: checkClaims(parsed["keyFacts"], coverage.sources, 9),
+      agreements: checkClaims(rawCoverage["agreements"], coverage.sources, 3, 2),
+      differences: checkClaims(rawCoverage["differences"], coverage.sources, 3, 2),
+    };
+    const dropped = [...quoted.keyFacts.dropped, ...quoted.agreements.dropped, ...quoted.differences.dropped];
+    const kept = quoted.keyFacts.kept.length + quoted.agreements.kept.length + quoted.differences.kept.length;
+    getTelemetry().tag({ proposed: kept + dropped.length, dropped: dropped.length, reasons: reasonKinds(dropped) });
+    return { quoted, dropped };
+  });
   if (dropped.length > 0) logger.info({ dropped }, "claims failed the quote checks");
 
   // Second check: another model reads each claim against its quotes.
@@ -232,6 +270,18 @@ async function generateOnce(coverage: Coverage, userMessage: string, onProgress:
   };
 }
 
+/** Geocoding as a tool span: how many places were looked up and how many could be pinned. */
+function locate<T extends Parameters<typeof locateBrief>[0]>(brief: T, signal: AbortSignal, pasted: boolean): Promise<T> {
+  const telemetry = getTelemetry();
+  return telemetry.tool("geocode", {}, async () => {
+    const located = await locateBrief(brief, signal, pasted);
+    const named = [...(brief.location.city.trim() ? [located.location] : []), ...located.relatedEvents.filter((_ev, i) => brief.relatedEvents[i]?.place?.trim())];
+    const pinned = named.filter((p) => p.lat !== null).length;
+    telemetry.tag({ places: named.length, pinned, skipped: named.length - pinned });
+    return located;
+  });
+}
+
 /** What a brief is doing right now, for readers watching it being built. */
 export type BriefProgress =
   | { type: "stage"; stage: "retrieving" | "writing" | "checking" | "locating" }
@@ -246,7 +296,23 @@ export type BriefInput = {
   article?: { text: string; url: string | null };
 };
 
-export async function buildBrief(input: BriefInput, onProgress: OnProgress = () => {}) {
+/** What a brief rests on decides what its trace may carry: pasted text never leaves. */
+const inputKindOf = (input: BriefInput): InputKind => (!input.article ? "topic" : input.article.url ? "link" : "pasted");
+
+/**
+ * Build one brief as one trace. `requestId` is the request that started the
+ * work; requests that join it share this trace.
+ */
+export function buildBrief(input: BriefInput, onProgress: OnProgress = () => {}, options: { requestId?: string } = {}) {
+  const briefId = newBriefId();
+  return withInputKind(inputKindOf(input), () =>
+    getTelemetry().workflow("brief", { brief_id: briefId, ...(options.requestId ? { request_id: options.requestId } : {}) }, () =>
+      runBrief(input, onProgress, briefId),
+    ),
+  );
+}
+
+async function runBrief(input: BriefInput, onProgress: OnProgress, briefId: string) {
   const supplied: Candidate | undefined = input.article && {
     kind: "article",
     provider: "Reader",
@@ -269,7 +335,6 @@ export async function buildBrief(input: BriefInput, onProgress: OnProgress = () 
   });
   const timer = setTimeout(() => stop.abort(), BRIEF_DEADLINE_MS);
   timer.unref?.();
-  const briefId = newBriefId();
   const orientationStop = new AbortController();
   const orientationSignal = AbortSignal.any([stop.signal, orientationStop.signal]);
   let orientation: Orientation | null = null;
@@ -282,7 +347,8 @@ export async function buildBrief(input: BriefInput, onProgress: OnProgress = () 
     });
     const coverage = await searchCoverage(input.topic, supplied, stop.signal);
     onProgress({ type: "sources", sources: coverage.sources.map(toPublicSource), retrieval: coverage.retrieval });
-    const { brief } = await generateFromCoverage(coverage, { topic: input.topic, hasArticle: Boolean(supplied) }, onProgress, stop.signal, briefId);
+    const { brief, stats } = await generateFromCoverage(coverage, { topic: input.topic, hasArticle: Boolean(supplied) }, onProgress, stop.signal, briefId);
+    getTelemetry().tag({ attempt: stats.attempts });
     return { ...brief, orientation };
   })();
   try {
@@ -312,12 +378,12 @@ export async function generateFromCoverage(
     const attemptStarted = Date.now();
     try {
       onProgress({ type: "stage", stage: "writing" });
-      const { brief, stats } = await generateOnce(coverage, userMessage, onProgress, signal, briefId);
+      const { brief, stats } = await generateOnce(coverage, userMessage, onProgress, signal, briefId, { topic: request.topic, attempt });
       onProgress({ type: "stage", stage: "locating" });
       logger.info({ sources: coverage.sources.length, attempt, ...stats.usage, claimsKept: stats.claimsKept }, "brief generated");
       // The model's coordinates are a guess; the map shows only looked-up places.
       const pasted = coverage.sources.some((src) => src.kind === "article" && src.url === null);
-      return { brief: await locateBrief(brief, signal, pasted), stats: { ...stats, attempts: attempt } satisfies GenerationStats };
+      return { brief: await locate(brief, signal, pasted), stats: { ...stats, attempts: attempt } satisfies GenerationStats };
     } catch (err) {
       if (signal.aborted) throw timedOut();
       if (err instanceof AppError) {

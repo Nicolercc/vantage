@@ -1,10 +1,11 @@
 import { logger } from "./logger";
 import {
+  isAbort,
   spanContext,
   toSpan,
   toSpanOutput,
+  type LlmCall,
   type LlmResult,
-  type SpanInput,
   type SpanKind,
   type SpanRef,
   type Tags,
@@ -30,8 +31,6 @@ const LOG_EVERY_MS = 60_000;
 
 let nextId = 1;
 
-const isAbort = (err: unknown) => err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError");
-
 /** Never lets reading an error replace it. */
 function errorClass(err: unknown): string {
   try {
@@ -51,6 +50,8 @@ function errorClass(err: unknown): string {
  * can echo the request. Outcomes are recorded as a tag and a class name instead.
  */
 export class DatadogTelemetry implements Telemetry {
+  /** SDK spans still open, so `tag()` can reach the innermost one. */
+  private open_ = new Map<string, unknown>();
   private exported = new Map<string, { spanId: string; traceId: string }>();
   private lastLogged = -Infinity;
 
@@ -101,13 +102,19 @@ export class DatadogTelemetry implements Telemetry {
       const traced: unknown = this.llmobs.trace({ kind, name, ...(model ? { modelName: model, modelProvider: "anthropic" } : {}) }, (span) => {
         this.safe("annotate", () => this.llmobs.annotate(span, { tags: spanTags }));
         this.safe("export", () => this.remember(ref, this.llmobs.exportSpan(span)));
+        this.open_.set(ref.id, span);
         // The SDK ends the span when this settles; it always resolves, so no error message reaches it.
         return start(span).then(
-          () => this.safe("annotate", () => this.llmobs.annotate(span, { tags: { outcome: "ok" } })),
-          (err: unknown) =>
+          () => {
+            this.open_.delete(ref.id);
+            this.safe("annotate", () => this.llmobs.annotate(span, { tags: { outcome: "ok" } }));
+          },
+          (err: unknown) => {
+            this.open_.delete(ref.id);
             this.safe("annotate", () =>
               this.llmobs.annotate(span, { tags: { outcome: isAbort(err) ? "cancelled" : "error", error_class: errorClass(err) } }),
-            ),
+            );
+          },
         );
       });
       // The SDK's own promise ends the span; if that code fails, it must not become an unhandled rejection.
@@ -135,11 +142,11 @@ export class DatadogTelemetry implements Telemetry {
   tool<T>(name: string, tags: Tags, fn: () => Promise<T>): Promise<T> {
     return this.open("tool", name, tags, () => fn());
   }
-  llm<T>(call: { name: string; model: string; input: SpanInput }, fn: () => Promise<LlmResult<T>>): Promise<T> {
+  llm<T>(call: LlmCall, fn: () => Promise<LlmResult<T>>): Promise<T> {
     return this.open(
       "llm",
       call.name,
-      { model: call.model },
+      { ...call.tags, model: call.model },
       async (span) => {
         const result = await fn();
         if (span !== undefined) {
@@ -156,6 +163,16 @@ export class DatadogTelemetry implements Telemetry {
       },
       call.model,
     );
+  }
+  tag(tags: Tags): void {
+    this.safe("tag", () => {
+      const parent = spanContext.getStore()?.parent;
+      const span = parent ? this.open_.get(parent.id) : undefined;
+      if (span === undefined) return;
+      // input_kind is the context's alone; a caller cannot change it after the span opened.
+      const { input_kind: _ignored, ...rest } = tags;
+      this.llmobs.annotate(span, { tags: rest });
+    });
   }
   evaluate(target: SpanRef, signals: TrustSignal[]): void {
     const ctx = this.exported.get(target.id);

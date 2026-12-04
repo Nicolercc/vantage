@@ -250,4 +250,38 @@ describe("Datadog telemetry", () => {
       vi.useRealTimers();
     }
   });
+
+  describe("tagging the open span", () => {
+    it("tags the innermost open span, keeps input_kind from the context and ignores a finished span", async () => {
+      const fake = fakeLlmObs();
+      const t = new DatadogTelemetry(fake.llmobs);
+      await withInputKind("topic", () =>
+        t.workflow("brief", {}, async () => {
+          await t.tool("wikipedia", {}, async () => t.tag({ status: "ok", candidates: 3, input_kind: "link" }));
+          t.tag({ attempt: 2 });
+        }),
+      );
+      // Finished: no span is open, so nothing is annotated and nothing throws.
+      t.tag({ attempt: 9 });
+      expect(fake.spans.map((s) => s.name)).toEqual(["brief", "wikipedia"]);
+      expect(tagsOf(fake.spans[1]!)).toMatchObject({ status: "ok", candidates: 3, input_kind: "topic" });
+      expect(tagsOf(fake.spans[0]!)).toMatchObject({ attempt: 2, input_kind: "topic", outcome: "ok" });
+      expect(fake.spans[0]!.annotations.filter((a) => (a["tags"] as Record<string, unknown> | undefined)?.["attempt"] === 9)).toEqual([]);
+    });
+
+    it("never throws when the SDK cannot annotate", async () => {
+      vi.spyOn(logger, "error").mockImplementation(() => undefined);
+      const fake = fakeLlmObs("annotate-throws");
+      const t = new DatadogTelemetry(fake.llmobs);
+      await expect(t.tool("x", {}, async () => (t.tag({ status: "ok" }), 1))).resolves.toBe(1);
+    });
+
+    it("puts an LLM call's own tags beside its model", async () => {
+      const fake = fakeLlmObs();
+      await withInputKind("topic", () =>
+        new DatadogTelemetry(fake.llmobs).llm({ name: "verifier", model: "m", tags: { pass: "rewrites" }, input: input("a") }, async () => ({ value: 1 })),
+      );
+      expect(tagsOf(fake.spans[0]!)).toMatchObject({ pass: "rewrites", model: "m", input_kind: "topic" });
+    });
+  });
 });
