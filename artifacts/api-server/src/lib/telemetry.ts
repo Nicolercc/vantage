@@ -76,17 +76,21 @@ const canSendText = () => {
   return kind === "topic" || kind === "link";
 };
 
+const withoutQuery = (url: string) => url.split(/[?#]/, 1)[0] ?? "";
+
 /** The one transform from a span's input to what is exported, shared by every implementation. */
 export function toSpan(input: SpanInput): ExportedInput {
   const send = canSendText();
   return {
     promptVersion: input.promptVersion,
-    topic: input.topic,
+    // A topic typed alongside pasted text is the reader's too.
+    topic: send ? input.topic : null,
     // Fields are picked, not spread: an extra field on a source (a raw prompt, say) must not ride along.
     sources: input.sources.map((s) => ({
       id: s.id,
       publisher: s.publisher,
-      url: s.url,
+      // A query string can carry a token or the reader's search; it never leaves.
+      url: send ? withoutQuery(s.url) : "",
       text: send ? s.text.slice(0, ARTICLE_TEXT_LIMIT) : "",
     })),
   };
