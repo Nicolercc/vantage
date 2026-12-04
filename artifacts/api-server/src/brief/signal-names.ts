@@ -15,3 +15,15 @@ export const SIGNALS = {
 } as const;
 
 export type SignalName = (typeof SIGNALS)[keyof typeof SIGNALS];
+
+/** Counters sent through the Metrics API batch. Spelled here only, like the signals above. */
+export const METRICS = {
+  requests: "vantage.requests",
+  generations: "vantage.generations",
+  briefServed: "vantage.brief.served",
+  costUsd: "vantage.cost.usd",
+  spansExported: "vantage.llmobs.spans_exported",
+  spansWithheld: "vantage.llmobs.spans_over_budget",
+} as const;
+
+export type MetricName = (typeof METRICS)[keyof typeof METRICS];
