@@ -231,7 +231,7 @@ Validated in `src/lib/config.ts` like every other setting. A malformed value sto
 | Telemetry code throws | Caught in `DatadogTelemetry`, logged at most once a minute, brief continues. |
 | Span budget used up | No new traces until the month ends. Metrics, service levels and alerts continue. Logged once a day. |
 | Telemetry flush hangs at shutdown | Given up after 3 seconds. The server still closes inside its grace period. |
-| `dd-trace` missing in the image | Start-up refuses only if `DD_LLMOBS_ENABLED` is set. Otherwise the no-op is used. |
+| `dd-trace` missing in the image | One error is logged and the no-op is used. The server starts: telemetry is optional. |
 | `dd-trace` without `registerProcessor` | Telemetry stays off and one error is logged. Without the processor nothing is exported. |
 
 ## Rollout
