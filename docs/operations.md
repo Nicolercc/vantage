@@ -21,11 +21,11 @@ With `DATABASE_URL` set, saved briefs, the rate limit, the daily budget and the 
 
 ## Cost tracking
 
-Every writer and verifier call is recorded with its purpose, model, tokens, duration and, when the model has a configured price, its cost. Recording is best effort and a failed call records zero tokens. `GET /api/ops/costs?days=7` (`Authorization: Bearer $OPS_TOKEN`; the route answers 404 without a configured token) returns totals per day and a cost per brief. The brief count is the number of successful writer calls, so a brief that needed a retry counts twice. Prices for models other than the default are set with `MODEL_PRICES`.
+Every writer and verifier call is recorded with its purpose, model, tokens, duration and, when the model has a configured price, its cost. Recording is best effort and a failed call records zero tokens. `GET /api/ops/costs?days=7` (`Authorization: Bearer $OPS_TOKEN`; the route answers 404 without a configured token) returns totals per day and a cost per brief. `briefs` counts briefs with at least one successful writer call, by brief id over the whole period, so a brief that needed a retry counts once, even across midnight; `writerCalls` keeps the count of successful writer calls. Prices for models other than the default are set with `MODEL_PRICES`.
 
 ## Logs
 
-Pino writes JSON logs in production. Each request gets an id, returned in the `X-Request-Id` header and in every error body. Each brief logs its token use, source count and how many claims survived the checks.
+Pino writes JSON logs in production. Each request gets an id, returned in the `X-Request-Id` header and in every error body. When a brief fails, the page shows the first eight characters as "Reference", with a button that copies the whole id; a reader who reports a failure can quote it, and it finds the log line and the brief's trace. Each brief logs its token use, source count and how many claims survived the checks.
 
 ## Docker
 

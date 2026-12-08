@@ -30,7 +30,13 @@ export type DailyCost = {
 export interface CostLedger {
   record(call: ModelCall): Promise<void>;
   /** Totals per day, purpose and model for the last `days` days, newest first. */
-  daily(days: number): Promise<DailyCost[]>;
+  daily(days: number, asOf?: Date): Promise<DailyCost[]>;
+  /**
+   * Briefs with at least one successful writer call in the last `days` days,
+   * counted by brief id over the whole range: a retry, even one that crosses
+   * midnight, counts once. Calls with no brief id are not counted.
+   */
+  countBriefs(days: number, asOf?: Date): Promise<number>;
   reset?(): void;
 }
 
@@ -43,11 +49,16 @@ export function costOf(prices: Prices, model: string, inputTokens: number, outpu
   return Math.round(((inputTokens * p.input + outputTokens * p.output) / 1_000_000) * 1e6) / 1e6;
 }
 
-function summarise(calls: ModelCall[], days: number): DailyCost[] {
-  const since = Date.now() - days * 86_400_000;
+/** The `days` before `asOf`, end included: two reports given one `asOf` cover the same calls. */
+function within(at: string, days: number, asOf: Date): boolean {
+  const t = Date.parse(at);
+  return t > asOf.getTime() - days * 86_400_000 && t <= asOf.getTime();
+}
+
+function summarise(calls: ModelCall[], days: number, asOf: Date): DailyCost[] {
   const groups = new Map<string, DailyCost>();
   for (const c of calls) {
-    if (Date.parse(c.at) < since) continue;
+    if (!within(c.at, days, asOf)) continue;
     const day = c.at.slice(0, 10);
     const key = `${day}|${c.purpose}|${c.model}`;
     const g = groups.get(key) ?? { day, purpose: c.purpose, model: c.model, calls: 0, failed: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 };
@@ -72,8 +83,16 @@ export class MemoryLedger implements CostLedger {
     if (this.calls.length > this.max) this.calls.splice(0, this.calls.length - this.max);
   }
 
-  async daily(days: number) {
-    return summarise(this.calls, days);
+  async daily(days: number, asOf = new Date()) {
+    return summarise(this.calls, days, asOf);
+  }
+
+  async countBriefs(days: number, asOf = new Date()) {
+    const ids = new Set<string>();
+    for (const c of this.calls) {
+      if (c.briefId && c.purpose === "writer" && c.ok && within(c.at, days, asOf)) ids.add(c.briefId);
+    }
+    return ids.size;
   }
 
   reset() {
@@ -115,7 +134,7 @@ export class PostgresLedger implements CostLedger {
     );
   }
 
-  async daily(days: number) {
+  async daily(days: number, asOf = new Date()) {
     await this.ensure();
     const { rows } = await this.pool.query<{
       day: string; purpose: string; model: string; calls: string; failed: string; input_tokens: string; output_tokens: string; cost_usd: string | null; unpriced: string;
@@ -125,10 +144,10 @@ export class PostgresLedger implements CostLedger {
               sum(input_tokens) AS input_tokens, sum(output_tokens) AS output_tokens,
               sum(cost_usd) AS cost_usd, count(*) FILTER (WHERE cost_usd IS NULL) AS unpriced
        FROM ${this.table}
-       WHERE at > now() - make_interval(days => $1)
+       WHERE at > $2::timestamptz - make_interval(days => $1) AND at <= $2::timestamptz
        GROUP BY 1, 2, 3
        ORDER BY 1 DESC, 2`,
-      [days],
+      [days, asOf.toISOString()],
     );
     return rows.map((r) => ({
       day: r.day,
@@ -141,6 +160,17 @@ export class PostgresLedger implements CostLedger {
       // A total that leaves out unpriced calls would understate the bill, so it is not given.
       costUsd: Number(r.unpriced) > 0 || r.cost_usd === null ? null : Number(r.cost_usd),
     }));
+  }
+
+  async countBriefs(days: number, asOf = new Date()) {
+    await this.ensure();
+    // Same window as daily(); count(DISTINCT) ignores null ids.
+    const { rows } = await this.pool.query<{ briefs: string }>(
+      `SELECT count(DISTINCT brief_id) AS briefs FROM ${this.table}
+       WHERE purpose = 'writer' AND ok AND at > $2::timestamptz - make_interval(days => $1) AND at <= $2::timestamptz`,
+      [days, asOf.toISOString()],
+    );
+    return Number(rows[0]?.briefs ?? 0);
   }
 }
 

@@ -11,7 +11,7 @@ import {
 } from "@workspace/api-client-react";
 import { briefPath, parseBriefRequest } from "@/lib/brief-request";
 import { BriefError, streamBrief, type BriefStage } from "@/lib/brief-stream";
-import { Notice, Shell } from "./Notice";
+import { Notice, Reference, Shell } from "./Notice";
 import { AnalysisLoader } from "./AnalysisLoader";
 import { BriefView } from "./BriefView";
 import "./ConflictAnalysisPageLayout.css";
@@ -25,7 +25,7 @@ const SUGGESTED_TOPICS = [
 
 type Generation =
 	| { phase: "loading"; stage: BriefStage | null; sources: Source[] | null; retrieval: RetrievalStatus[]; orientation: Orientation | null }
-	| { phase: "error"; message: string }
+	| { phase: "error"; message: string; requestId?: string }
 	| { phase: "out-of-scope" };
 
 const STARTING: Generation = { phase: "loading", stage: null, sources: null, retrieval: [], orientation: null };
@@ -82,6 +82,7 @@ export function ConflictAnalysisPageRoute() {
 						err instanceof BriefError
 							? err.message
 							: "We couldn't generate this brief. Please try again.",
+					requestId: err instanceof BriefError ? err.requestId : undefined,
 				});
 			});
 	}, [request, navigate, queryClient]);
@@ -144,6 +145,7 @@ export function ConflictAnalysisPageRoute() {
 							Change the search
 						</Link>
 					</div>
+					{state.requestId && <Reference id={state.requestId} />}
 				</Notice>
 			</Shell>
 		);

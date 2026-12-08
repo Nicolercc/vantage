@@ -66,13 +66,18 @@ router.get("/ops/costs", async (req, res) => {
       throw new AppError(404, "NOT_FOUND", "Not found.");
     }
     const days = Math.min(90, Math.max(1, Number(req.query["days"]) || 7));
-    const rows = await ledger.daily(days);
+    // One end for both reads, so a call written between them is in neither.
+    const asOf = new Date();
+    const rows = await ledger.daily(days, asOf);
     const priced = rows.every((r) => r.costUsd !== null);
-    const briefs = rows.filter((r) => r.purpose === "writer").reduce((n, r) => n + r.calls - r.failed, 0);
+    // By brief id, so a retried brief counts once. Successful writer calls are kept as writerCalls.
+    const briefs = await ledger.countBriefs(days, asOf);
+    const writerCalls = rows.filter((r) => r.purpose === "writer").reduce((n, r) => n + r.calls - r.failed, 0);
     const total = priced ? Math.round(rows.reduce((n, r) => n + (r.costUsd ?? 0), 0) * 1e6) / 1e6 : null;
     res.set("Cache-Control", "no-store").json({
       days,
       briefs,
+      writerCalls,
       totalUsd: total,
       usdPerBrief: total !== null && briefs > 0 ? Math.round((total / briefs) * 1e6) / 1e6 : null,
       // When a model has no configured price its cost, and so the total, is unknown.

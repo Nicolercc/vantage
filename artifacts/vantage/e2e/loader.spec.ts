@@ -55,13 +55,31 @@ test.describe("waiting screen", () => {
 	test("explains a failure in plain words and offers to try again", async ({ page }, testInfo) => {
 		await isolate(page);
 		await page.route("**/api/intelligence/stream", (route) =>
-			route.fulfill({ status: 429, json: { error: "RATE_LIMITED", message: "Too many briefs from this connection. Please wait a minute.", requestId: "r1" } }),
+			route.fulfill({ status: 429, json: { error: "RATE_LIMITED", message: "Too many briefs from this connection. Please wait a minute.", requestId: "3f2a9c1e-77b0-4d2a-9e51-0c6b8f1d2e44" } }),
 		);
 		await page.goto("/analysis?topic=Sudan");
 		// The message is also announced in a live region; check the one on screen.
 		await expect(page.locator(".ci-notice__text")).toContainText("Too many briefs from this connection.");
 		await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+		// The first eight characters, for the reader to quote; the button copies the whole id.
+		await expect(page.locator(".ci-notice__reference")).toContainText("Reference: 3f2a9c1e");
+		await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+		await page.getByRole("button", { name: "Copy the reference" }).click();
+		await expect(page.getByRole("button", { name: "Reference copied" })).toBeVisible();
+		expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("3f2a9c1e-77b0-4d2a-9e51-0c6b8f1d2e44");
 		await expectTapTargets(page);
 		await expectAccessible(page, testInfo);
+	});
+
+	test("shows the whole reference when it cannot be copied", async ({ page }) => {
+		await isolate(page);
+		// As on a plain-HTTP deployment: no clipboard at all.
+		await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+		await page.route("**/api/intelligence/stream", (route) =>
+			route.fulfill({ status: 503, json: { error: "OVERLOADED", message: "Busy right now.", requestId: "3f2a9c1e-77b0-4d2a-9e51-0c6b8f1d2e44" } }),
+		);
+		await page.goto("/analysis?topic=Sudan");
+		await page.getByRole("button", { name: "Copy the reference" }).click();
+		await expect(page.locator(".ci-notice__reference")).toContainText("3f2a9c1e-77b0-4d2a-9e51-0c6b8f1d2e44");
 	});
 });

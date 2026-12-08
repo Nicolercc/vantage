@@ -115,11 +115,28 @@ describe("GET /api/ops/costs", () => {
     expect(res.status).toBe(200);
     expect(res.headers["cache-control"]).toBe("no-store");
     expect(res.body.briefs).toBe(2);
+    expect(res.body.writerCalls).toBe(2);
     // 2 briefs × (2,000 in at $1/M + 1,500 out at $5/M) = 2 × $0.0095
     expect(res.body.totalUsd).toBeCloseTo(0.019, 6);
     expect(res.body.usdPerBrief).toBeCloseTo(0.0095, 6);
     expect(res.body.unpricedModels).toEqual([]);
     expect(res.body.daily[0]).toMatchObject({ purpose: "writer", calls: 2, failed: 0, inputTokens: 4000, outputTokens: 3000 });
+  });
+
+  it("counts a brief that needed a retry once, and its writer calls apart", async () => {
+    state().config.opsToken = TOKEN;
+    let calls = 0;
+    create.mockImplementation(async () => ({
+      ...modelText(++calls === 1 ? "not json" : JSON.stringify(modelBrief())),
+      usage: { input_tokens: 2000, output_tokens: 1500 },
+    }));
+    const brief = await request(app).post("/api/intelligence/explore").send({ topic: "Sudan humanitarian access" });
+    expect(brief.status).toBe(200);
+    const res = await request(app).get("/api/ops/costs?days=1").set("Authorization", `Bearer ${TOKEN}`);
+    expect(res.body.writerCalls).toBe(2);
+    expect(res.body.briefs).toBe(1);
+    // Both attempts are paid for, by the one brief.
+    expect(res.body.usdPerBrief).toBeCloseTo(0.019, 6);
   });
 
   it("records a failed model call, at no cost", async () => {
@@ -131,6 +148,7 @@ describe("GET /api/ops/costs", () => {
     const res = await request(app).get("/api/ops/costs").set("Authorization", `Bearer ${TOKEN}`);
     expect(res.body.daily[0]).toMatchObject({ purpose: "writer", calls: 2, failed: 2, inputTokens: 0 });
     expect(res.body.briefs).toBe(0);
+    expect(res.body.writerCalls).toBe(0);
     expect(res.body.totalUsd).toBe(0);
   });
 });

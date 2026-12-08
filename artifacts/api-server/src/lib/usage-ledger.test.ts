@@ -56,6 +56,31 @@ function ledgerContract(name: string, make: () => CostLedger) {
       expect(row.costUsd).toBeNull();
     });
 
+    it("counts a brief once, however many writer calls it took", async () => {
+      const ledger = make();
+      const yesterday = new Date(Date.now() - 86_400_000).toISOString();
+      // A retry that crosses midnight: one brief, two days, two successful writer calls.
+      await ledger.record(call({ briefId: "retriedbrief", at: yesterday }));
+      await ledger.record(call({ briefId: "retriedbrief" }));
+      await ledger.record(call({ briefId: "otherbrief01" }));
+      // Not briefs: no id, a failed attempt only, and a verifier call.
+      await ledger.record(call({ briefId: null }));
+      await ledger.record(call({ briefId: "failedbrief1", ok: false }));
+      await ledger.record(call({ briefId: "verifyonly01", purpose: "verifier" }));
+      // Both days are counted by daily(), so this is the case a per-day count would get wrong.
+      expect((await ledger.daily(2)).filter((r) => r.purpose === "writer").length).toBeGreaterThan(0);
+      expect(await ledger.countBriefs(2)).toBe(2);
+    });
+
+    it("leaves out calls after the end it is given, so two reads can share one", async () => {
+      const ledger = make();
+      const asOf = new Date(Date.now() - 60_000);
+      await ledger.record(call({ briefId: "afterthecut1" }));
+      expect(await ledger.countBriefs(1)).toBe(1);
+      expect(await ledger.countBriefs(1, asOf)).toBe(0);
+      expect(await ledger.daily(1, asOf)).toEqual([]);
+    });
+
     it("leaves out calls older than the period asked for", async () => {
       const ledger = make();
       await ledger.record(call({ model: "old-model", at: new Date(Date.now() - 5 * 86_400_000).toISOString() }));
