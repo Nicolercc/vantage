@@ -3,6 +3,7 @@
  * the result. Needs an API key; costs one brief and one grading call per case.
  * Run: pnpm --filter @workspace/api-server eval [-- --only sudan,gaza-ceasefire]
  */
+import "../src/lib/env";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -10,6 +11,12 @@ import { generateFromCoverage } from "../src/brief/generate";
 import { readingGrade } from "../src/brief/readability";
 import { VERIFIER_MODEL } from "../src/brief/verify";
 import type { Coverage } from "../src/brief/retrieval";
+import { loadConfig } from "../src/lib/config";
+import { getMetrics } from "../src/lib/metrics";
+import { getTelemetry, withInputKind, type TrustSignal } from "../src/lib/telemetry";
+import { flushWithin, startTelemetry } from "../src/lib/telemetry-start";
+import { MemoryBlockSource } from "../src/lib/span-budget";
+import { replaySignals, runMeta, traceCase } from "./case-telemetry";
 import { EXPECTATIONS } from "./expectations";
 import { judge, JUDGE_MODEL, type Judgement } from "./judge";
 import { measureVerifier } from "./labelled";
@@ -26,6 +33,8 @@ export type CaseResult = {
   topic: string;
   sources: number;
   ok: boolean;
+  /** Whether the grader ran on this case. */
+  graded: boolean;
   error?: string;
   seconds: number;
   scope: { expected: boolean; got: boolean | null; correct: boolean };
@@ -65,7 +74,7 @@ function pinVerdict(t: EvalTopic, loc: { lat: number | null; lng: number | null;
   return { pin: inside ? "correct" : "wrong", pinDetail: `${loc.city} (${loc.lat.toFixed(2)}, ${loc.lng.toFixed(2)}) vs ${t.region.name}` };
 }
 
-async function runCase(t: EvalTopic): Promise<CaseResult> {
+async function runCase(t: EvalTopic): Promise<{ result: CaseResult; trust: TrustSignal[] }> {
   const recorded = loadCase(t);
   const expectation = t.inScope ? EXPECTATIONS[t.id] : undefined;
   const corpus = recorded.sources.map((s) => `${s.title}. ${s.text}`).join("\n");
@@ -102,9 +111,11 @@ async function runCase(t: EvalTopic): Promise<CaseResult> {
       });
     }
     const count = (v: string) => graded.claims.filter((c) => c.verdict === v).length;
-    return {
+    const trust = replaySignals(brief, stats);
+    const result: CaseResult = {
       ...base,
       ok: true,
+      graded: t.inScope && brief.inScope,
       seconds,
       scope: { expected: t.inScope, got: brief.inScope, correct: brief.inScope === t.inScope },
       ...pinVerdict(t, brief.location),
@@ -127,23 +138,44 @@ async function runCase(t: EvalTopic): Promise<CaseResult> {
         outputTokens: stats.usage.outputTokens + stats.verifierUsage.outputTokens,
       },
     };
+    return { result, trust };
   } catch (err) {
-    return {
+    const result: CaseResult = {
       ...base,
       ok: false,
+      graded: false,
       error: err instanceof Error ? `${err.message}${err.cause instanceof Error ? ` (${err.cause.message})` : ""}` : String(err),
       seconds: (Date.now() - started) / 1000,
       scope: { expected: t.inScope, got: null, correct: false },
       pin: t.region ? "none" : "n/a",
     };
+    return { result, trust: [] };
   }
+}
+
+// Telemetry is optional here too: without DD_LLMOBS_ENABLED and DD_API_KEY the run is exactly as before.
+// Under its own ml_app, so evaluation runs never mix with readers' briefs.
+const { config, problems } = loadConfig();
+const telemetryOn = problems.length === 0 && (await startTelemetry({ ...config.telemetry, mlApp: "vantage-eval" }, process.env, undefined, {
+  // Shared with production when there is a database; otherwise this run's own, which a weekly run of
+  // a few dozen cases cannot exhaust.
+  ...(config.databaseUrl ? { databaseUrl: config.databaseUrl } : { source: new MemoryBlockSource() }),
+}));
+const meta = runMeta("recorded");
+if (telemetryOn) console.log(`Datadog: run ${meta.runId} at ${meta.gitSha}, ml_app vantage-eval`);
+
+/** Waits for buffered spans and counters, so a failing run, the one most worth seeing, is not lost on exit. */
+async function flushTelemetry(): Promise<void> {
+  if (!telemetryOn) return;
+  await flushWithin(10_000, () => getTelemetry().flush());
+  await flushWithin(10_000, () => getMetrics().flush());
 }
 
 const topics = TOPICS.filter((t) => !only || only.has(t.id));
 const results: CaseResult[] = [];
 // Two at a time: quick enough, and gentle on the geocoder's one-request-a-second limit.
 for (let i = 0; i < topics.length; i += 2) {
-  const batch = await Promise.all(topics.slice(i, i + 2).map(runCase));
+  const batch = await Promise.all(topics.slice(i, i + 2).map((t) => traceCase(meta, t.id, () => runCase(t))));
   for (const r of batch) {
     results.push(r);
     console.log(
@@ -153,7 +185,8 @@ for (let i = 0; i < topics.length; i += 2) {
 }
 
 // The verifier on its own, against claims whose right answer is known.
-const labelled = only ? null : await measureVerifier();
+// Fixed fixtures, not a reader's text: labelled as a topic so their spans carry an input kind.
+const labelled = only ? null : await withInputKind("topic", () => measureVerifier());
 if (labelled) {
   console.log(
     `\nverifier on the labelled set: removed ${labelled.unsupportedRemoved}/${labelled.unsupportedReachingVerifier} unsupported claims the quote checks let through, wrongly removed ${labelled.supportedRemoved}/${labelled.supported} supported claims`,
@@ -178,10 +211,14 @@ if (!only) {
   const failures = checkThresholds(run);
   if (failures.length > 0) {
     console.log(`\n${failures.length} measure(s) past their limit:\n${failures.map((f) => `  - ${f}`).join("\n")}`);
-    if (process.argv.includes("--check")) process.exit(1);
+    if (process.argv.includes("--check")) {
+      // An exit code, not process.exit: a send still in flight gets to finish.
+      process.exitCode = 1;
+    }
   } else {
     console.log("\nEvery measure is within its limit.");
   }
 } else {
   console.log("\n(partial run: report files not written)");
 }
+await flushTelemetry();

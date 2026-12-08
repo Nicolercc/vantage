@@ -26,6 +26,9 @@ jobs:
       AI_INTEGRATIONS_ANTHROPIC_BASE_URL: https://api.anthropic.com
       NODE_ENV: production
       LOG_LEVEL: silent
+      # Optional: with the DD_API_KEY secret set, the run is also sent to Datadog under ml_app vantage-eval.
+      DD_LLMOBS_ENABLED: "true"
+      DD_API_KEY: ${{ secrets.DD_API_KEY }}
     steps:
       - name: Check for the API key
         id: key

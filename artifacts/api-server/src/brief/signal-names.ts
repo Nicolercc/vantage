@@ -12,6 +12,13 @@ export const SIGNALS = {
   deadlineUsed: "deadline.used",
   costUsd: "cost.usd",
   costComplete: "cost.complete",
+  // The evaluation's grader, on each case's span.
+  graderFullySupported: "grader.fully_supported",
+  graderPartly: "grader.partly",
+  graderUnsupported: "grader.unsupported",
+  graderFactsConveyed: "grader.facts_conveyed",
+  scopeCorrect: "eval.scope_correct",
+  caseOk: "eval.case_ok",
 } as const;
 
 export type SignalName = (typeof SIGNALS)[keyof typeof SIGNALS];
