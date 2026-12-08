@@ -101,3 +101,35 @@
 	outline: 2px solid #fff;
 	outline-offset: 2px;
 }
+
+.ci-notice__reference {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 10px;
+	font-size: 14px;
+	color: var(--text-muted);
+	margin: 0 0 24px;
+}
+
+.ci-notice__reference code {
+	font-family: "IBM Plex Mono", monospace;
+	color: var(--text-secondary);
+}
+
+.ci-notice__copy {
+	min-height: 44px;
+	min-width: 44px;
+	padding: 0 14px;
+	border: 1px solid var(--border-medium);
+	border-radius: 8px;
+	background: transparent;
+	color: var(--text-secondary);
+	font: inherit;
+	cursor: pointer;
+}
+
+.ci-notice__reference-full {
+	user-select: all;
+	overflow-wrap: anywhere;
+}

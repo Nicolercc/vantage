@@ -63,7 +63,8 @@ const allowedOrigins = (
 	.split(",")
 	.map((o) => o.trim())
 	.filter(Boolean);
-app.use(cors({ origin: allowedOrigins }));
+// Exposed so a cross-origin client can show the id when a stream drops before its error body.
+app.use(cors({ origin: allowedOrigins, exposedHeaders: ["X-Request-Id"] }));
 
 app.use(express.json({ limit: "64kb" }));
 

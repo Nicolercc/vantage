@@ -15,11 +15,18 @@ export type BriefStreamEvent =
 	| { type: "sources"; sources: Source[]; retrieval: RetrievalStatus[] }
 	| { type: "brief"; brief: IntelligenceBrief };
 
+/** A request id is a short token; anything else is not shown. */
+function idOf(value: unknown): string | undefined {
+	return typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : undefined;
+}
+
 /** A failure with wording that is safe to show the reader. */
 export class BriefError extends Error {
 	constructor(
 		message: string,
 		readonly code: string,
+		/** The server's id for the request, quoted by the reader when they report the failure. */
+		readonly requestId?: string,
 	) {
 		super(message);
 		this.name = "BriefError";
@@ -79,7 +86,7 @@ function toEvent(event: string, data: string): BriefStreamEvent | BriefError | n
 	if (event === "brief") return { type: "brief", brief: parsed as unknown as IntelligenceBrief };
 	if (event === "error") {
 		const err = parsed as Partial<ErrorResponse>;
-		return new BriefError(err.message || FALLBACK, err.error || "INTERNAL");
+		return new BriefError(err.message || FALLBACK, err.error || "INTERNAL", idOf(err.requestId));
 	}
 	return null;
 }
@@ -110,28 +117,38 @@ export async function streamBrief(
 		);
 	}
 
+	// The header is there even when no error body arrives, as when the stream drops.
+	const headerId = idOf(res.headers.get("X-Request-Id"));
 	if (!res.ok || !res.body) {
 		// Refused before the stream started: the usual JSON error body.
 		const body = (await res.json().catch(() => null)) as Partial<ErrorResponse> | null;
-		throw new BriefError(body?.message || FALLBACK, body?.error || "INTERNAL");
+		throw new BriefError(body?.message || FALLBACK, body?.error || "INTERNAL", idOf(body?.requestId) ?? headerId);
 	}
+	const incomplete = () => new BriefError("The connection closed before the brief arrived. Please try again.", "INCOMPLETE", headerId);
 
 	const reader = res.body.getReader();
 	const decoder = new TextDecoder();
 	let buffer = "";
 	for (;;) {
-		const { done, value } = await reader.read();
+		let chunk: ReadableStreamReadResult<Uint8Array>;
+		try {
+			chunk = await reader.read();
+		} catch (err) {
+			if (signal?.aborted) throw err;
+			throw incomplete();
+		}
+		const { done, value } = chunk;
 		buffer += decoder.decode(value, { stream: !done });
 		const { events, rest } = takeEvents(done ? `${buffer}\n\n` : buffer);
 		buffer = rest;
 		for (const raw of events) {
 			const event = toEvent(raw.event, raw.data);
-			if (event instanceof BriefError) throw event;
+			if (event instanceof BriefError) throw event.requestId || !headerId ? event : new BriefError(event.message, event.code, headerId);
 			if (!event) continue;
 			onEvent(event);
 			if (event.type === "brief") return event.brief;
 		}
 		if (done) break;
 	}
-	throw new BriefError("The connection closed before the brief arrived. Please try again.", "INCOMPLETE");
+	throw incomplete();
 }

@@ -63,9 +63,20 @@ describe("streamBrief", () => {
 
 	it("rejects with the server's wording when generation fails mid-stream", async () => {
 		vi.stubGlobal("fetch", vi.fn(async () =>
-			streamed([sse("stage", { stage: "writing" }), sse("error", { error: "PROVIDER_UNAVAILABLE", message: "Unavailable right now." })]),
+			streamed([sse("stage", { stage: "writing" }), sse("error", { error: "PROVIDER_UNAVAILABLE", message: "Unavailable right now.", requestId: "3f2a9c1e-77b0-4d2a-9e51-0c6b8f1d2e44" })]),
 		));
-		await expect(streamBrief({ kind: "topic", topic: "Sudan" }, () => {})).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE", message: "Unavailable right now." });
+		await expect(streamBrief({ kind: "topic", topic: "Sudan" }, () => {})).rejects.toMatchObject({
+			code: "PROVIDER_UNAVAILABLE",
+			message: "Unavailable right now.",
+			requestId: "3f2a9c1e-77b0-4d2a-9e51-0c6b8f1d2e44",
+		});
+	});
+
+	it("keeps no request id that is not a short token", async () => {
+		vi.stubGlobal("fetch", vi.fn(async () => streamed([sse("error", { error: "INTERNAL", requestId: "<img src=x>" })])));
+		const err = await streamBrief({ kind: "topic", topic: "Sudan" }, () => {}).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(BriefError);
+		expect((err as BriefError).requestId).toBeUndefined();
 	});
 
 	it("says so when the connection drops before the brief, or never opens", async () => {
@@ -73,6 +84,12 @@ describe("streamBrief", () => {
 		await expect(streamBrief({ kind: "topic", topic: "Sudan" }, () => {})).rejects.toBeInstanceOf(BriefError);
 		vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
 		await expect(streamBrief({ kind: "topic", topic: "Sudan" }, () => {})).rejects.toMatchObject({ code: "NETWORK" });
+	});
+
+	it("keeps the header's request id when the stream drops with no error body", async () => {
+		const id = "3f2a9c1e-77b0-4d2a-9e51-0c6b8f1d2e44";
+		vi.stubGlobal("fetch", vi.fn(async () => streamed([sse("stage", { stage: "writing" })], { status: 200, headers: { "X-Request-Id": id } })));
+		await expect(streamBrief({ kind: "topic", topic: "Sudan" }, () => {})).rejects.toMatchObject({ code: "INCOMPLETE", requestId: id });
 	});
 });
 

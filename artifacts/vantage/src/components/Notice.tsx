@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { SiteHeader } from "./LiveTicker";
 import "./Notice.css";
@@ -53,5 +53,36 @@ export function Notice({
 			</h1>
 			{children}
 		</div>
+	);
+}
+
+/**
+ * The request's id, short enough to read out, with a button that copies all of
+ * it. Quoted in a report, it finds the server's log line and trace.
+ */
+export function Reference({ id }: { id: string }) {
+	const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
+	const onCopy = () => {
+		// No clipboard (plain HTTP) or a refused write: show the whole id, selectable, instead.
+		if (!navigator.clipboard) return setCopy("failed");
+		navigator.clipboard.writeText(id).then(
+			() => setCopy("copied"),
+			() => setCopy("failed"),
+		);
+	};
+	if (copy === "failed") {
+		return (
+			<p className="ci-notice__reference">
+				Reference: <code className="ci-notice__reference-full">{id}</code>
+			</p>
+		);
+	}
+	return (
+		<p className="ci-notice__reference">
+			Reference: <code>{id.slice(0, 8)}</code>
+			<button type="button" className="ci-notice__copy" onClick={onCopy} aria-label={copy === "copied" ? "Reference copied" : "Copy the reference"}>
+				{copy === "copied" ? "Copied" : "Copy"}
+			</button>
+		</p>
 	);
 }
