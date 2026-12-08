@@ -2,7 +2,8 @@ import { NEVER, until } from "../abort";
 import { XMLParser } from "fast-xml-parser";
 import { cleanText, topicMatcher, topicTerms, truncate, type Candidate, type ProviderResult } from "../sources";
 
-const PROVIDER = "Bing News search";
+export const NEWS_SEARCH_PROVIDER = "Bing News search";
+const PROVIDER = NEWS_SEARCH_PROVIDER;
 export const NEWS_SEARCH_TIMEOUT_MS = 6_000;
 const parser = new XMLParser({ ignoreAttributes: true, processEntities: true });
 

@@ -6,7 +6,8 @@ import { AppError } from "../lib/errors";
 import { meterCosts, recordModelCall } from "../lib/ledger";
 import { getMetrics } from "../lib/metrics";
 import { METRICS } from "./signal-names";
-import { trustSignals, type SignalBrief, type SignalStats, type SignalTimings } from "./signals";
+import { NEWS_SEARCH_PROVIDER } from "./retrieval/news-search";
+import { alertCounts, trustSignals, type SignalBrief, type SignalStats, type SignalTimings } from "./signals";
 import { classifyModelError, noteModelFailure, noteModelSuccess } from "../lib/model-health";
 import { logger } from "../lib/logger";
 import { getTelemetry, withInputKind, type InputKind, type SpanInput, type SpanRef } from "../lib/telemetry";
@@ -306,16 +307,19 @@ const inputKindOf = (input: BriefInput): InputKind => (!input.article ? "topic" 
  * Build one brief as one trace. `requestId` is the request that started the
  * work; requests that join it share this trace.
  */
-export function buildBrief(input: BriefInput, onProgress: OnProgress = () => {}, options: { requestId?: string } = {}) {
+/** Who asked: service levels count readers only, and the Today warm-up is shown beside them, never mixed in. */
+export type Origin = "reader" | "warmup";
+
+export function buildBrief(input: BriefInput, onProgress: OnProgress = () => {}, options: { requestId?: string; origin?: Origin } = {}) {
   const briefId = newBriefId();
   return withInputKind(inputKindOf(input), () =>
     getTelemetry().workflow("brief", { brief_id: briefId, ...(options.requestId ? { request_id: options.requestId } : {}) }, (span) =>
-      runBrief(input, onProgress, briefId, span),
+      runBrief(input, onProgress, briefId, span, options.origin ?? "reader"),
     ),
   );
 }
 
-async function runBrief(input: BriefInput, onProgress: OnProgress, briefId: string, span: SpanRef) {
+async function runBrief(input: BriefInput, onProgress: OnProgress, briefId: string, span: SpanRef, origin: Origin) {
   const started = Date.now();
   const cost = meterCosts(briefId);
   const supplied: Candidate | undefined = input.article && {
@@ -358,7 +362,7 @@ async function runBrief(input: BriefInput, onProgress: OnProgress, briefId: stri
     const { brief, stats } = await generateFromCoverage(coverage, { topic: input.topic, hasArticle: Boolean(supplied) }, onProgress, stop.signal, briefId);
     getTelemetry().tag({ attempt: stats.attempts });
     // Past the deadline the reader got an error: grading this brief as served would be wrong.
-    if (!stop.signal.aborted) sendSignals(span, brief, stats, {
+    if (!stop.signal.aborted) sendSignals(span, origin, brief, stats, {
       durationMs: Date.now() - started,
       deadlineMs: BRIEF_DEADLINE_MS,
       costUsd: cost.usd(),
@@ -371,16 +375,20 @@ async function runBrief(input: BriefInput, onProgress: OnProgress, briefId: stri
   } finally {
     orientationStop.abort();
     clearTimeout(timer);
+    // Every brief's spend, failed and timed-out ones included: a retry storm costs money without serving anyone.
+    const spent = cost.usd();
+    if (spent !== null && spent > 0) getMetrics().count(METRICS.costUsd, spent, { origin });
     cost.stop();
   }
 }
 
 /** Grades the brief on its own span, while that span is open. Telemetry is optional: this never throws into the brief. */
-function sendSignals(span: SpanRef, brief: SignalBrief, stats: SignalStats, timings: SignalTimings): void {
+function sendSignals(span: SpanRef, origin: Origin, brief: SignalBrief & { retrieval: Array<{ provider: string; status: string }> }, stats: SignalStats, timings: SignalTimings): void {
+  const retrieval = brief.retrieval;
   try {
     const signals = trustSignals(brief, stats, timings);
     getTelemetry().evaluate(span, signals);
-    if (timings.costUsd !== null) getMetrics().count(METRICS.costUsd, timings.costUsd);
+    for (const c of alertCounts(signals, retrieval, NEWS_SEARCH_PROVIDER)) getMetrics().count(c.name, 1, { ...c.tags, origin });
   } catch {
     // No detail from the error: even reading its name could throw, and this must not.
     logger.warn("trust signals not sent");

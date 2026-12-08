@@ -1,0 +1,15 @@
+{
+  "name": "Vantage: verifier skipping",
+  "type": "composite",
+  "query": "{{monitor:Vantage: verifier coverage burning fast}} && {{monitor:Vantage: enough briefs to judge the verifier}}",
+  "message": "Readers are being shown unverified claims: the verifier's error budget is burning at 6x or more over both 6 hours and 30 minutes, across at least 10 briefs.\n\nFirst response: check the verifier spans' errors and timeouts in LLM Observability, and check /readyz.",
+  "tags": [
+    "service:vantage",
+    "team:vantage",
+    "managed-by:ops-datadog"
+  ],
+  "options": {
+    "notify_no_data": false
+  },
+  "priority": 2
+}

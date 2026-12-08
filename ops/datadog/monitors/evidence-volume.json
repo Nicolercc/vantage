@@ -1,0 +1,19 @@
+{
+  "name": "Vantage: enough briefs to judge evidence",
+  "type": "metric alert",
+  "query": "sum(last_1d):sum:vantage.evidence.briefs{*}.as_count() >= 10",
+  "message": "Part of 'Vantage: evidence narrowing'. Not routed on its own.",
+  "tags": [
+    "service:vantage",
+    "team:vantage",
+    "managed-by:ops-datadog"
+  ],
+  "options": {
+    "notify_no_data": false,
+    "include_tags": false,
+    "thresholds": {
+      "critical": 10
+    }
+  },
+  "priority": 3
+}

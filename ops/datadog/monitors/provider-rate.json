@@ -1,0 +1,19 @@
+{
+  "name": "Vantage: news search failing on most briefs",
+  "type": "metric alert",
+  "query": "sum(last_6h):sum:vantage.retrieval.news_search{status:failed}.as_count() / sum:vantage.retrieval.news_search{*}.as_count() > 0.5",
+  "message": "Part of 'Vantage: provider failing'. Not routed on its own.",
+  "tags": [
+    "service:vantage",
+    "team:vantage",
+    "managed-by:ops-datadog"
+  ],
+  "options": {
+    "notify_no_data": false,
+    "include_tags": false,
+    "thresholds": {
+      "critical": 0.5
+    }
+  },
+  "priority": 3
+}

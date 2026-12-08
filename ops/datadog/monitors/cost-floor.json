@@ -1,0 +1,19 @@
+{
+  "name": "Vantage: cost above a dollar a day",
+  "type": "metric alert",
+  "query": "sum(last_1d):sum:vantage.cost.usd{*}.as_count() > 1",
+  "message": "Part of 'Vantage: cost per day'. Not routed on its own.",
+  "tags": [
+    "service:vantage",
+    "team:vantage",
+    "managed-by:ops-datadog"
+  ],
+  "options": {
+    "notify_no_data": false,
+    "include_tags": false,
+    "thresholds": {
+      "critical": 1
+    }
+  },
+  "priority": 3
+}

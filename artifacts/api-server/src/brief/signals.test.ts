@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SIGNALS } from "./signal-names";
-import { trustSignals, type SignalBrief, type SignalStats, type SignalTimings } from "./signals";
+import { alertCounts, trustSignals, type SignalBrief, type SignalStats, type SignalTimings } from "./signals";
 
 const sources = [
   { id: "S1", publisher: "Al Jazeera", country: "Qatar" },
@@ -86,5 +86,25 @@ describe("trust signals", () => {
     const s = asMap(trustSignals(brief(), stats, { ...timings, costUsd: null, costComplete: false }));
     expect(s).not.toHaveProperty(SIGNALS.costUsd);
     expect(s[SIGNALS.costComplete]).toBe("false");
+  });
+});
+
+describe("alert counters", () => {
+  const retrieval = [{ provider: "Bing News search", status: "failed" }, { provider: "BBC News RSS (World)", status: "ok" }];
+  const counts = (b: SignalBrief) => alertCounts(trustSignals(b, stats, timings), retrieval, "Bing News search");
+
+  it("count the generation by verification, and the news search by status", () => {
+    expect(counts(brief())).toEqual([
+      { name: "vantage.generations", tags: { verification: "verified" } },
+      { name: "vantage.retrieval.news_search", tags: { status: "failed" } },
+      { name: "vantage.evidence.briefs", tags: { concentrated: "false" } },
+    ]);
+  });
+
+  it("count evidence only from four kept quotes, and call more than 70% from one outlet concentrated", () => {
+    const three = brief({ keyFacts: [claim("S1", "S1", "S1")], coverage: { agreements: [], differences: [] } });
+    expect(counts(three).map((c) => c.name)).not.toContain("vantage.evidence.briefs");
+    const narrow = brief({ keyFacts: [claim("S1", "S1", "S1", "S2")], coverage: { agreements: [], differences: [] } });
+    expect(counts(narrow).at(-1)).toEqual({ name: "vantage.evidence.briefs", tags: { concentrated: "true" } });
   });
 });

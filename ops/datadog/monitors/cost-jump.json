@@ -1,0 +1,19 @@
+{
+  "name": "Vantage: cost up on last week",
+  "type": "metric alert",
+  "query": "sum(last_1d):sum:vantage.cost.usd{*}.as_count() / week_before(sum:vantage.cost.usd{*}.as_count()) > 2",
+  "message": "Part of 'Vantage: cost per day'. Compares the last day with the same day a week before: a monitor cannot divide by a trailing seven-day mean. Not routed on its own.",
+  "tags": [
+    "service:vantage",
+    "team:vantage",
+    "managed-by:ops-datadog"
+  ],
+  "options": {
+    "notify_no_data": false,
+    "include_tags": false,
+    "thresholds": {
+      "critical": 2
+    }
+  },
+  "priority": 3
+}

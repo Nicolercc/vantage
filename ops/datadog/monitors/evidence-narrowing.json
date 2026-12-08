@@ -1,0 +1,15 @@
+{
+  "name": "Vantage: evidence narrowing",
+  "type": "composite",
+  "query": "{{monitor:Vantage: evidence concentrated on many briefs}} && {{monitor:Vantage: enough briefs to judge evidence}}",
+  "message": "On more than 20% of briefs with at least four kept quotes, one outlet gave over 70% of the quotes (at least 10 such briefs in a day). This measures concentration, not bias.\n\nFirst response: check retrieval and select-sources. Usually a provider is down.",
+  "tags": [
+    "service:vantage",
+    "team:vantage",
+    "managed-by:ops-datadog"
+  ],
+  "options": {
+    "notify_no_data": false
+  },
+  "priority": 3
+}

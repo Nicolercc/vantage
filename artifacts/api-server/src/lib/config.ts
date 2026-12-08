@@ -4,6 +4,9 @@
  * variable, instead of silently falling back to a default and misbehaving
  * later. Secrets are never included in messages.
  */
+/** Datadog's sites. https://docs.datadoghq.com/getting_started/site/ */
+export const DATADOG_SITES: ReadonlySet<string> = new Set(["datadoghq.com", "us3.datadoghq.com", "us5.datadoghq.com", "datadoghq.eu", "ap1.datadoghq.com", "ap2.datadoghq.com", "ddog-gov.com"]);
+
 export type Config = {
   nodeEnv: string;
   /** Postgres connection string, or null when briefs and limits are kept in memory. */
@@ -163,7 +166,8 @@ export function loadConfig(env: Env = process.env): { config: Config; problems: 
   // A warning, not a problem: telemetry is optional, so a missing key leaves it off and the server starts.
   if (telemetryEnabled && !apiKeyPresent) warnings.push("DD_LLMOBS_ENABLED is on but DD_API_KEY is not set; telemetry stays off");
   const site = env["DD_SITE"]?.trim() || "datadoghq.com";
-  if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(site)) problems.push("DD_SITE must be a Datadog site such as datadoghq.com or datadoghq.eu");
+  // A list, not a pattern: the API key is sent to this host, so a typo must not send it to someone else's.
+  if (!DATADOG_SITES.has(site)) problems.push(`DD_SITE must be one of Datadog's sites: ${[...DATADOG_SITES].join(", ")}`);
   const mlApp = env["DD_LLMOBS_ML_APP"]?.trim() || "vantage";
   if (!/^[a-zA-Z0-9._-]+$/.test(mlApp)) problems.push("DD_LLMOBS_ML_APP may use only letters, digits, dots, dashes and underscores");
   const telemetry = {

@@ -1,0 +1,15 @@
+{
+  "name": "Vantage: provider failing",
+  "type": "composite",
+  "query": "{{monitor:Vantage: news search failing on most briefs}} && {{monitor:Vantage: enough briefs to judge the news search}}",
+  "message": "The news search failed on more than half of at least 10 briefs in 6 hours. One failed feed is normal; the news search failing is not.\n\nFirst response: check the provider.",
+  "tags": [
+    "service:vantage",
+    "team:vantage",
+    "managed-by:ops-datadog"
+  ],
+  "options": {
+    "notify_no_data": false
+  },
+  "priority": 3
+}

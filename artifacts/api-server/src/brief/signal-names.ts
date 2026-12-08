@@ -19,8 +19,13 @@ export type SignalName = (typeof SIGNALS)[keyof typeof SIGNALS];
 /** Counters sent through the Metrics API batch. Spelled here only, like the signals above. */
 export const METRICS = {
   requests: "vantage.requests",
-  generations: "vantage.generations",
   briefServed: "vantage.brief.served",
+  /** One per generated brief, tagged `verification: verified | skipped | no_claims`. */
+  generations: "vantage.generations",
+  /** One per generated brief, tagged with the news search's `status`. One failed feed is normal; this is not. */
+  newsSearch: "vantage.retrieval.news_search",
+  /** One per brief with at least four kept quotes, tagged `concentrated: true` when one outlet gave more than 70% of them. */
+  evidenceBriefs: "vantage.evidence.briefs",
   costUsd: "vantage.cost.usd",
   spansExported: "vantage.llmobs.spans_exported",
   spansWithheld: "vantage.llmobs.spans_over_budget",
