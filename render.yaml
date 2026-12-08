@@ -43,10 +43,14 @@ services:
         value: claude-haiku-4-5-20251001
       - key: GEOCODER_USER_AGENT
         value: Vantage/1.0 (+https://conflict-analysis-vantage.vercel.app)
-      # Datadog LLM Observability. Off until the privacy processor lands; turning
-      # it on also needs DD_API_KEY, which is set in the dashboard and never logged.
+      # Datadog LLM Observability. It starts only when DD_API_KEY is also set, in the
+      # dashboard; the key is never logged. Pasted text is withheld by the privacy
+      # processor, and spans are capped each UTC month. The cap starts at 5,000 for
+      # the first week and is raised once traffic has been seen.
       - key: DD_LLMOBS_ENABLED
-        value: "false"
+        value: "true"
+      - key: DD_LLMOBS_MONTHLY_SPANS
+        value: "5000"
       - key: DD_API_KEY
         sync: false
       - key: DD_SITE

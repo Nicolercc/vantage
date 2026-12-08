@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SIGNALS } from "../brief/signal-names";
 import { logger } from "./logger";
 import { currentInputKind, withInputKind, type SpanInput, type SpanRef } from "./telemetry";
-import { DatadogTelemetry, type LlmObs } from "./telemetry-datadog";
+import { getMetrics } from "./metrics";
+import { MemoryBlockSource, SpanBudget } from "./span-budget";
+import { DatadogTelemetry, SPANS_PER_BRIEF, type LlmObs } from "./telemetry-datadog";
 
 type FakeSpan = { kind: string; name: string; modelName?: string; annotations: Array<Record<string, unknown>> };
 
@@ -306,5 +308,102 @@ describe("Datadog telemetry", () => {
     await expect(withInputKind("pasted", () => t.task("x", {}, async () => Promise.reject(new Named("m"))))).rejects.toBeInstanceOf(Named);
     expect(tagsOf(fake.spans[0]!)).toMatchObject({ outcome: "error", error_class: "Error" });
     expect(JSON.stringify(fake.spans)).not.toContain("water point");
+  });
+
+  describe("within the span budget", () => {
+    const NOV = () => Date.UTC(2026, 10, 15);
+    /** A brief as the code opens it: the orientation, then `attempts` of writer and two verifier passes. */
+    const brief = (t: DatadogTelemetry, attempts: number, work = vi.fn(async () => "brief")) =>
+      withInputKind("topic", () =>
+        t.workflow("brief", {}, async () => {
+          await t.llm({ name: "orientation", model: "m", input: input("a") }, async () => ({ value: 1 }));
+          for (let a = 1; a <= attempts; a++) {
+            await t.llm({ name: "writer", model: "m", tags: { attempt: a }, input: input("a") }, async () => ({ value: 1 }));
+            await t.llm({ name: "verifier", model: "m", tags: { pass: "claims" }, input: input("a") }, async () => ({ value: 1 }));
+            await t.llm({ name: "verifier", model: "m", tags: { pass: "rewrites" }, input: input("a") }, async () => ({ value: 1 }));
+          }
+          await t.tool("geocode", {}, async () => undefined);
+          return work();
+        }),
+      );
+
+    it("traces a brief whole when it fits, all seven LLM spans of a two-attempt brief included", async () => {
+      const fake = fakeLlmObs();
+      const budget = new SpanBudget(new MemoryBlockSource(), SPANS_PER_BRIEF, NOV);
+      const count = vi.spyOn(getMetrics(), "count");
+      await brief(new DatadogTelemetry(fake.llmobs, { budget }), 2);
+      expect(fake.spans.filter((s) => s.kind === "llm")).toHaveLength(7);
+      expect(fake.spans.map((s) => s.name)).toContain("geocode");
+      expect(count).toHaveBeenCalledWith("vantage.llmobs.spans_exported", 7);
+    });
+
+    it("traces nothing of a brief that does not fit, and still runs its work once", async () => {
+      const fake = fakeLlmObs();
+      const budget = new SpanBudget(new MemoryBlockSource(), SPANS_PER_BRIEF - 1, NOV);
+      const count = vi.spyOn(getMetrics(), "count");
+      const work = vi.fn(async () => "brief");
+      await expect(brief(new DatadogTelemetry(fake.llmobs, { budget }), 2, work)).resolves.toBe("brief");
+      expect(work).toHaveBeenCalledTimes(1);
+      expect(fake.spans).toEqual([]);
+      expect(count).toHaveBeenCalledWith("vantage.llmobs.spans_over_budget", SPANS_PER_BRIEF);
+    });
+
+    it("gives back what a one-attempt brief did not use, so the next one fits", async () => {
+      const fake = fakeLlmObs();
+      // Room for one full reservation: a brief using four of seven leaves three, plus four more makes seven.
+      const budget = new SpanBudget(new MemoryBlockSource(), 11, NOV, 11);
+      const t = new DatadogTelemetry(fake.llmobs, { budget });
+      await brief(t, 1);
+      await brief(t, 1);
+      expect(fake.spans.filter((s) => s.name === "brief")).toHaveLength(2);
+    });
+
+    it("returns the same error from a refused brief, and from an admitted one", async () => {
+      const boom = new Error("model down");
+      const refused = new DatadogTelemetry(fakeLlmObs().llmobs, { budget: new SpanBudget(new MemoryBlockSource(), 0, NOV) });
+      await expect(refused.workflow("brief", {}, async () => Promise.reject(boom))).rejects.toBe(boom);
+      const admitted = new DatadogTelemetry(fakeLlmObs().llmobs, { budget: new SpanBudget(new MemoryBlockSource(), 7, NOV) });
+      await expect(admitted.workflow("brief", {}, async () => Promise.reject(boom))).rejects.toBe(boom);
+    });
+
+    it("never sends an eighth LLM span for one brief", async () => {
+      const fake = fakeLlmObs();
+      const t = new DatadogTelemetry(fake.llmobs, { budget: new SpanBudget(new MemoryBlockSource(), 100, NOV) });
+      await brief(t, 3);
+      expect(fake.spans.filter((s) => s.kind === "llm")).toHaveLength(7);
+    });
+  
+    it("sends no LLM span from work that outlives its brief, once the brief has given its spans back", async () => {
+      const fake = fakeLlmObs();
+      const t = new DatadogTelemetry(fake.llmobs, { budget: new SpanBudget(new MemoryBlockSource(), 100, NOV) });
+      let go: () => void = () => undefined;
+      const gate = new Promise<void>((r) => (go = r));
+      let late: Promise<unknown> = Promise.resolve();
+      await withInputKind("topic", () =>
+        t.workflow("brief", {}, async () => {
+          // Started inside the brief, opening its span only after the brief has ended.
+          late = gate.then(() => t.llm({ name: "orientation", model: "m", input: input("a") }, async () => ({ value: 1 })));
+        }),
+      );
+      go();
+      await expect(late).resolves.toBe(1);
+      expect(fake.spans.map((s) => s.name)).toEqual(["brief"]);
+    });
+
+    it("sends no child of a brief whose own span the SDK failed to open", async () => {
+      vi.spyOn(logger, "error").mockImplementation(() => undefined);
+      const fake = fakeLlmObs();
+      let calls = 0;
+      const flaky: LlmObs = {
+        ...fake.llmobs,
+        trace: (options, fn) => {
+          if (calls++ === 0) throw new Error("sdk broke before the callback");
+          return fake.llmobs.trace(options, fn);
+        },
+      };
+      const t = new DatadogTelemetry(flaky, { budget: new SpanBudget(new MemoryBlockSource(), 100, NOV) });
+      await expect(brief(t, 1)).resolves.toBe("brief");
+      expect(fake.spans).toEqual([]);
+    });
   });
 });

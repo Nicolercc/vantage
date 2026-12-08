@@ -85,6 +85,16 @@ describe("starting telemetry", () => {
   });
 });
 
+describe("production without a database", () => {
+  it("keeps telemetry off, since each instance would count its own month", async () => {
+    const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    const load = vi.fn();
+    expect(await startTelemetry(on, { NODE_ENV: "production" }, load, { databaseUrl: null })).toBe(false);
+    expect(load).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("a global input_kind in DD_TAGS", () => {
   it("keeps telemetry off: only the code may label a span", async () => {
     const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);

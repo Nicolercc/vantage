@@ -4,6 +4,18 @@ import { Metrics, setMetrics } from "./metrics";
 import { resetTelemetry, setTelemetry } from "./telemetry";
 import { DatadogTelemetry, type LlmObs } from "./telemetry-datadog";
 import { privacyProcessor } from "./telemetry-privacy";
+import { createPool } from "./db";
+import { MemoryBlockSource, PostgresBlockSource, SpanBudget, type BlockSource } from "./span-budget";
+
+/** Where the monthly span count is kept: shared in Postgres, or this process's own without a database. */
+function budgetSource(databaseUrl: string | null | undefined): BlockSource {
+  if (!databaseUrl) {
+    logger.warn("telemetry: no DATABASE_URL, so the span budget is counted in this process and resets on restart");
+    return new MemoryBlockSource();
+  }
+  // One connection: the budget takes a block every few dozen briefs, and must not compete with requests.
+  return new PostgresBlockSource(createPool(databaseUrl, { max: 1 }));
+}
 
 /** What this module needs from `dd-trace`'s default export. */
 export type Tracer = {
@@ -24,6 +36,7 @@ export async function startTelemetry(
   telemetry: Config["telemetry"],
   env: Record<string, string | undefined> = process.env,
   load: () => Promise<Tracer> = loadDdTrace,
+  options: { databaseUrl?: string | null; source?: BlockSource } = {},
 ): Promise<boolean> {
   if (!telemetry.enabled || !telemetry.apiKeyPresent) return false;
 
@@ -31,6 +44,12 @@ export async function startTelemetry(
   // would relabel spans nobody labelled, so telemetry does not start with it set.
   if (/(^|[\s,])input_kind:/.test(env["DD_TAGS"] ?? "")) {
     logger.error("telemetry: DD_TAGS sets input_kind, which only the code may set; telemetry stays off");
+    return false;
+  }
+
+  // Counted per process, every instance and every restart would start a fresh month: the cap would not hold.
+  if (!options.source && !options.databaseUrl && env["NODE_ENV"] === "production") {
+    logger.error("telemetry: no DATABASE_URL in production, so the span cap cannot be shared; telemetry stays off");
     return false;
   }
 
@@ -80,7 +99,8 @@ export async function startTelemetry(
 
   try {
     const metrics = new Metrics({ apiKey: env["DD_API_KEY"]?.trim() || null, site: telemetry.site, env: telemetry.env });
-    setTelemetry(new DatadogTelemetry(tracer.llmobs, { mlApp: telemetry.mlApp }));
+    const budget = new SpanBudget(options.source ?? budgetSource(options.databaseUrl), telemetry.monthlySpans);
+    setTelemetry(new DatadogTelemetry(tracer.llmobs, { mlApp: telemetry.mlApp, budget }));
     metrics.start();
     setMetrics(metrics);
   } catch (err) {
@@ -88,7 +108,7 @@ export async function startTelemetry(
     logger.error({ errorClass: err instanceof Error ? err.name : typeof err }, "telemetry: could not be switched on; telemetry stays off");
     return false;
   }
-  logger.info({ mlApp: telemetry.mlApp, site: telemetry.site }, "telemetry: Datadog LLM Observability on");
+  logger.info({ mlApp: telemetry.mlApp, site: telemetry.site, monthlySpans: telemetry.monthlySpans }, "telemetry: Datadog LLM Observability on");
   return true;
 }
 

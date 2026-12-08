@@ -17,7 +17,7 @@ if (problems.length > 0) {
 
 // Before the app is imported, so the tracer is in place for its first request.
 // Telemetry is optional: a failure here is logged and the server starts without it.
-await startTelemetry(config.telemetry);
+await startTelemetry(config.telemetry, process.env, undefined, { databaseUrl: config.databaseUrl });
 
 const { default: app } = await import("./app");
 

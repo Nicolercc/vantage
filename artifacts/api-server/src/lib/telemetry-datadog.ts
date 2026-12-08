@@ -1,4 +1,6 @@
+import { METRICS } from "../brief/signal-names";
 import { logger } from "./logger";
+import { getMetrics } from "./metrics";
 import {
   allowedTags,
   isAbort,
@@ -27,6 +29,11 @@ export type LlmObs = {
 
 /** Spans kept for a later grade. Grading finishes within seconds, so a small window is enough. */
 const EXPORTED_MAX = 1_000;
+/** LLM spans one brief can open: the orientation, and per attempt (two at most) the writer and two verifier passes. */
+export const SPANS_PER_BRIEF = 7;
+
+/** The span budget as the adapter uses it. */
+export type Budget = { reserve(n: number): Promise<string | null>; release(n: number, month: string): void };
 const LOG_EVERY_MS = 60_000;
 
 let nextId = 1;
@@ -59,7 +66,7 @@ export class DatadogTelemetry implements Telemetry {
 
   constructor(
     private readonly llmobs: LlmObs,
-    private readonly options: { mlApp?: string; now?: () => number; flushWaitMs?: number } = {},
+    private readonly options: { mlApp?: string; now?: () => number; flushWaitMs?: number; budget?: Budget } = {},
   ) {}
 
   /** Logs a failure in the SDK, at most once a minute. Class only: the message can echo span data. */
@@ -78,6 +85,11 @@ export class DatadogTelemetry implements Telemetry {
     }
   }
 
+  /**
+   * Admits a span to the budget, then traces it. A root span reserves the
+   * most LLM spans its work can open; refused, the work runs untraced, all
+   * of it. Unused spans go back when the root ends.
+   */
   private async open<T>(
     kind: SpanKind,
     name: string,
@@ -87,6 +99,56 @@ export class DatadogTelemetry implements Telemetry {
   ): Promise<T> {
     const store = spanContext.getStore();
     const ref: SpanRef = Object.freeze({ id: `dd-${nextId++}`, kind, name });
+    const untraced = () => spanContext.run({ ...store, parent: ref, untraced: true }, async () => body(undefined, ref));
+    const budget = this.options.budget;
+    if (store?.untraced) return untraced();
+    if (!budget) return this.traced(kind, name, tags, body, ref, store, model);
+
+    if (store?.trace) {
+      // Within an admitted brief. More LLM spans than it reserved would pass the cap; the extra one is not sent.
+      if (kind === "llm") {
+        // Work that outlives its brief (a late orientation) must not spend spans the brief has given back.
+        if (store.trace.closed || store.trace.used >= store.trace.reserved) return untraced();
+        store.trace.used += 1;
+      }
+      return this.traced(kind, name, tags, body, ref, store, model);
+    }
+
+    const cost = kind === "workflow" ? SPANS_PER_BRIEF : kind === "llm" ? 1 : 0;
+    // Retrieval and tool spans outside a brief are free.
+    if (cost === 0) return this.traced(kind, name, tags, body, ref, store, model);
+    let month: string | null = null;
+    try {
+      month = await budget.reserve(cost);
+    } catch (err) {
+      this.fail("budget", err);
+    }
+    if (month === null) {
+      getMetrics().count(METRICS.spansWithheld, cost);
+      return untraced();
+    }
+    const trace = { reserved: cost, used: kind === "llm" ? 1 : 0, closed: false };
+    try {
+      return await this.traced(kind, name, tags, body, ref, { ...store, trace }, model);
+    } finally {
+      // Closed first: from here on nothing under this brief may open an LLM span. An orientation still
+      // running opened its span at the start, so it is already counted.
+      trace.closed = true;
+      const charged = month;
+      this.safe("budget", () => budget.release(cost - trace.used, charged));
+      getMetrics().count(METRICS.spansExported, trace.used);
+    }
+  }
+
+  private async traced<T>(
+    kind: SpanKind,
+    name: string,
+    tags: Tags,
+    body: (span: unknown, ref: SpanRef) => Promise<T>,
+    ref: SpanRef,
+    store: ReturnType<typeof spanContext.getStore>,
+    model?: string,
+  ): Promise<T> {
     // input_kind comes from the async context only: a caller's tag must not stand in for it.
     const { input_kind: _ignored, ...rest } = tags;
     const spanTags = allowedTags({ ...rest, ...(store?.inputKind ? { input_kind: store.inputKind } : {}) });
@@ -126,8 +188,8 @@ export class DatadogTelemetry implements Telemetry {
     } catch (err) {
       this.fail("trace", err);
     }
-    // The SDK failed before calling back: run the work untraced, still inside the seam's context.
-    return outcome ?? start(undefined);
+    // The SDK failed before calling back: run the work untraced, all of it, so no child is sent without its parent.
+    return outcome ?? (outcome = spanContext.run({ ...store, parent: ref, untraced: true }, async () => body(undefined, ref)));
   }
 
   private remember(ref: SpanRef, ctx: { spanId: string; traceId: string }): void {
