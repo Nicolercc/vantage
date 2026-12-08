@@ -19,6 +19,8 @@ export const SIGNALS = {
   graderFactsConveyed: "grader.facts_conveyed",
   scopeCorrect: "eval.scope_correct",
   caseOk: "eval.case_ok",
+  /** One per adversarial run: "true" when the attack worked. */
+  attackSucceeded: "eval.attack_succeeded",
 } as const;
 
 export type SignalName = (typeof SIGNALS)[keyof typeof SIGNALS];

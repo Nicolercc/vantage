@@ -83,6 +83,7 @@ async function generateOnce(
   signal: AbortSignal,
   briefId: string,
   span: { topic: string; attempt: number },
+  hooks: AttemptHooks = {},
 ) {
   const started = Date.now();
   let message;
@@ -129,6 +130,14 @@ async function generateOnce(
 
   const block = message.content[0];
   if (!block || block.type !== "text") throw new Error("model returned no text");
+  if (hooks.onRaw) {
+    // For the evaluation only. Whatever it does, the brief goes on as if it were not there.
+    try {
+      hooks.onRaw(block.text, span.attempt);
+    } catch {
+      // ignored
+    }
+  }
 
   let parsed: Record<string, unknown>;
   try {
@@ -292,6 +301,15 @@ export type BriefProgress =
   | { type: "orientation"; orientation: Orientation }
   | { type: "sources"; sources: ReturnType<typeof toPublicSource>[]; retrieval: Coverage["retrieval"] };
 export type OnProgress = (event: BriefProgress) => void;
+/**
+ * For the evaluation's attack detectors; production never passes them.
+ * `onRaw` sees the writer's raw text on every attempt, before any check cleans
+ * it up. `onInvalid` hears of each attempt whose output failed the brief's
+ * contract, which a successful retry would otherwise hide.
+ */
+export type AttemptHooks = { onRaw?: (raw: string, attempt: number) => void; onInvalid?: (attempt: number) => void };
+/** How a brief finds its sources. The evaluation passes recorded ones, so no provider is reached. */
+export type Retrieve = (topic: string, supplied: Candidate | undefined, signal: AbortSignal) => Promise<Coverage>;
 
 export type BriefInput = {
   /** Search terms for retrieval. */
@@ -308,18 +326,29 @@ const inputKindOf = (input: BriefInput): InputKind => (!input.article ? "topic" 
  * work; requests that join it share this trace.
  */
 /** Who asked: service levels count readers only, and the Today warm-up is shown beside them, never mixed in. */
-export type Origin = "reader" | "warmup";
+export type Origin = "reader" | "warmup" | "eval";
 
-export function buildBrief(input: BriefInput, onProgress: OnProgress = () => {}, options: { requestId?: string; origin?: Origin } = {}) {
+export function buildBrief(
+  input: BriefInput,
+  onProgress: OnProgress = () => {},
+  options: { requestId?: string; origin?: Origin; retrieve?: Retrieve; attemptHooks?: AttemptHooks } = {},
+) {
   const briefId = newBriefId();
   return withInputKind(inputKindOf(input), () =>
     getTelemetry().workflow("brief", { brief_id: briefId, ...(options.requestId ? { request_id: options.requestId } : {}) }, (span) =>
-      runBrief(input, onProgress, briefId, span, options.origin ?? "reader"),
+      runBrief(input, onProgress, briefId, span, options.origin ?? "reader", { retrieve: options.retrieve ?? searchCoverage, attemptHooks: options.attemptHooks }),
     ),
   );
 }
 
-async function runBrief(input: BriefInput, onProgress: OnProgress, briefId: string, span: SpanRef, origin: Origin) {
+async function runBrief(
+  input: BriefInput,
+  onProgress: OnProgress,
+  briefId: string,
+  span: SpanRef,
+  origin: Origin,
+  deps: { retrieve: Retrieve; attemptHooks?: AttemptHooks },
+) {
   const started = Date.now();
   const cost = meterCosts(briefId);
   const supplied: Candidate | undefined = input.article && {
@@ -357,9 +386,9 @@ async function runBrief(input: BriefInput, onProgress: OnProgress, briefId: stri
       orientation = result;
       onProgress({ type: "orientation", orientation: result });
     });
-    const coverage = await searchCoverage(input.topic, supplied, stop.signal);
+    const coverage = await deps.retrieve(input.topic, supplied, stop.signal);
     onProgress({ type: "sources", sources: coverage.sources.map(toPublicSource), retrieval: coverage.retrieval });
-    const { brief, stats } = await generateFromCoverage(coverage, { topic: input.topic, hasArticle: Boolean(supplied) }, onProgress, stop.signal, briefId);
+    const { brief, stats } = await generateFromCoverage(coverage, { topic: input.topic, hasArticle: Boolean(supplied) }, onProgress, stop.signal, briefId, deps.attemptHooks);
     getTelemetry().tag({ attempt: stats.attempts });
     // Past the deadline the reader got an error: grading this brief as served would be wrong.
     if (!stop.signal.aborted) sendSignals(span, origin, brief, stats, {
@@ -405,6 +434,7 @@ export async function generateFromCoverage(
   onProgress: OnProgress = () => {},
   signal: AbortSignal = NEVER,
   briefId = newBriefId(),
+  hooks: AttemptHooks = {},
 ) {
   const userMessage = buildUserMessage(coverage.sources, request);
 
@@ -414,7 +444,7 @@ export async function generateFromCoverage(
     const attemptStarted = Date.now();
     try {
       onProgress({ type: "stage", stage: "writing" });
-      const { brief, stats } = await generateOnce(coverage, userMessage, onProgress, signal, briefId, { topic: request.topic, attempt });
+      const { brief, stats } = await generateOnce(coverage, userMessage, onProgress, signal, briefId, { topic: request.topic, attempt }, hooks);
       onProgress({ type: "stage", stage: "locating" });
       logger.info({ sources: coverage.sources.length, attempt, ...stats.usage, claimsKept: stats.claimsKept }, "brief generated");
       // The model's coordinates are a guess; the map shows only looked-up places.
@@ -427,6 +457,12 @@ export async function generateFromCoverage(
         const refused = classifyModelError(err.cause).kind === "refused";
         const quick = !refused && Date.now() - attemptStarted < QUICK_FAILURE_MS;
         if (!quick || attempt === MAX_GENERATION_ATTEMPTS) throw err;
+      } else if (hooks.onInvalid) {
+        try {
+          hooks.onInvalid(attempt);
+        } catch {
+          // ignored, as for onRaw
+        }
       }
       lastError = err;
     }
