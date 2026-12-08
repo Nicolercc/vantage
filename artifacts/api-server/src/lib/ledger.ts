@@ -155,11 +155,27 @@ export function useLedger(next: CostLedger, nextPrices: Prices) {
 
 export const currentLedger = () => ledger;
 
+/** Running totals for briefs being built, so a brief knows its own cost without reading the ledger back. */
+const meters = new Map<string, { usd: number | null }>();
+
+/**
+ * Sum, in memory, what every model call for `briefId` costs from now on, with
+ * the ledger's own prices. `usd` is null once a call has no price. `stop`
+ * forgets the brief; calls after it are still written to the ledger.
+ */
+export function meterCosts(briefId: string): { usd: () => number | null; stop: () => void } {
+  const meter = { usd: 0 as number | null };
+  meters.set(briefId, meter);
+  return { usd: () => meter.usd, stop: () => meters.delete(briefId) };
+}
+
 /**
  * Note one model call. Never throws and never delays the brief: the ledger is
  * bookkeeping, and a failure to write it must not cost the reader their answer.
  */
 export function recordModelCall(call: Omit<ModelCall, "at" | "costUsd">) {
   const entry: ModelCall = { ...call, at: new Date().toISOString(), costUsd: costOf(prices, call.model, call.inputTokens, call.outputTokens) };
+  const meter = call.briefId ? meters.get(call.briefId) : undefined;
+  if (meter) meter.usd = meter.usd === null || entry.costUsd === null ? null : meter.usd + entry.costUsd;
   ledger.record(entry).catch((err) => logger.warn({ err }, "model call not written to the ledger"));
 }
