@@ -160,7 +160,8 @@ export function loadConfig(env: Env = process.env): { config: Config; problems: 
 
   const telemetryEnabled = flag("DD_LLMOBS_ENABLED");
   const apiKeyPresent = Boolean(env["DD_API_KEY"]?.trim());
-  if (telemetryEnabled && !apiKeyPresent) problems.push("DD_LLMOBS_ENABLED is on but DD_API_KEY is not set");
+  // A warning, not a problem: telemetry is optional, so a missing key leaves it off and the server starts.
+  if (telemetryEnabled && !apiKeyPresent) warnings.push("DD_LLMOBS_ENABLED is on but DD_API_KEY is not set; telemetry stays off");
   const site = env["DD_SITE"]?.trim() || "datadoghq.com";
   if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(site)) problems.push("DD_SITE must be a Datadog site such as datadoghq.com or datadoghq.eu");
   const mlApp = env["DD_LLMOBS_ML_APP"]?.trim() || "vantage";

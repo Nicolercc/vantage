@@ -134,8 +134,12 @@ describe("configuration", () => {
       expect(config.grading).toEqual({ sampleRate: 0, dailyMax: 0 });
     });
 
-    it("stops when it is on without an API key, and starts with one", () => {
-      expect(loadConfig({ ...base, DD_LLMOBS_ENABLED: "true" }).problems).toEqual(["DD_LLMOBS_ENABLED is on but DD_API_KEY is not set"]);
+    it("starts without an API key, warning that telemetry stays off, and turns on with one", () => {
+      // render.yaml turns telemetry on before the key is set in the dashboard; the server must still start.
+      const keyless = loadConfig({ ...base, DD_LLMOBS_ENABLED: "true" });
+      expect(keyless.problems).toEqual([]);
+      expect(keyless.warnings).toContain("DD_LLMOBS_ENABLED is on but DD_API_KEY is not set; telemetry stays off");
+      expect(keyless.config.telemetry).toMatchObject({ enabled: true, apiKeyPresent: false });
       const { config, problems } = loadConfig({ ...base, DD_LLMOBS_ENABLED: "true", DD_API_KEY: "dd-key" });
       expect(problems).toEqual([]);
       expect(config.telemetry).toMatchObject({ enabled: true, apiKeyPresent: true });

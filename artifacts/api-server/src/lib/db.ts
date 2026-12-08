@@ -12,11 +12,11 @@ import { logger } from "./logger";
  */
 export function createPool(
   connectionString: string,
-  { statementTimeoutMs = 5_000, lockTimeoutMs = 2_000 }: { statementTimeoutMs?: number; lockTimeoutMs?: number } = {},
+  { statementTimeoutMs = 5_000, lockTimeoutMs = 2_000, max = 5 }: { statementTimeoutMs?: number; lockTimeoutMs?: number; max?: number } = {},
 ): pg.Pool {
   const pool = new pg.Pool({
     connectionString,
-    max: 5,
+    max,
     connectionTimeoutMillis: 5_000,
     idleTimeoutMillis: 30_000,
     statement_timeout: statementTimeoutMs,
@@ -26,7 +26,8 @@ export function createPool(
     ssl: /localhost|127\.0\.0\.1|sslmode=disable/.test(connectionString) ? undefined : { rejectUnauthorized: true },
   });
   // An idle connection dropped by the server must not crash the process.
-  pool.on("error", (err) => logger.warn({ err }, "database connection error"));
+  // Class and code only: the error can carry the client, and with it the connection's cancellation secret.
+  pool.on("error", (err: Error & { code?: string }) => logger.warn({ errorClass: err.name, code: err.code }, "database connection error"));
   return pool;
 }
 

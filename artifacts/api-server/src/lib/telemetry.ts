@@ -158,7 +158,14 @@ export interface Telemetry {
 }
 
 /** The async context every implementation nests in: what kind of input the work rests on, and the open span. */
-type SpanContext = { inputKind?: InputKind; parent?: SpanRef };
+type SpanContext = {
+  inputKind?: InputKind;
+  parent?: SpanRef;
+  /** The brief this work belongs to was not admitted to the span budget: nothing under it is traced. */
+  untraced?: true;
+  /** LLM spans the brief reserved, and how many it has opened. */
+  trace?: { reserved: number; used: number; closed: boolean };
+};
 export const spanContext = new AsyncLocalStorage<SpanContext>();
 
 /** Run `fn` as work on one kind of input; every span it opens carries that kind. */
