@@ -41,6 +41,11 @@ export const TAG_KEYS = {
   disagreed: "disagreed",
   skipped: "skipped",
   errorClass: "error_class",
+  // The evaluation's runs only.
+  runId: "run_id",
+  gitSha: "git_sha",
+  case: "case",
+  suite: "suite",
 } as const;
 
 export type TagKey = (typeof TAG_KEYS)[keyof typeof TAG_KEYS];
