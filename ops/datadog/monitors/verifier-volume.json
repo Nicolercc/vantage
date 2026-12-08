@@ -1,0 +1,19 @@
+{
+  "name": "Vantage: enough briefs to judge the verifier",
+  "type": "metric alert",
+  "query": "sum(last_6h):sum:vantage.generations{!verification:no_claims,origin:reader}.as_count() >= 10",
+  "message": "Part of 'Vantage: verifier skipping'. Not routed on its own.",
+  "tags": [
+    "service:vantage",
+    "team:vantage",
+    "managed-by:ops-datadog"
+  ],
+  "options": {
+    "notify_no_data": false,
+    "include_tags": false,
+    "thresholds": {
+      "critical": 10
+    }
+  },
+  "priority": 3
+}

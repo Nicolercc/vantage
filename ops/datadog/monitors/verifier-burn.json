@@ -1,0 +1,19 @@
+{
+  "name": "Vantage: verifier coverage burning fast",
+  "type": "slo alert",
+  "query": "burn_rate(\"{{slo:Vantage verifier coverage}}\").over(\"30d\").long_window(\"6h\").short_window(\"30m\") >= 6",
+  "message": "Part of 'Vantage: verifier skipping'. Not routed on its own.",
+  "tags": [
+    "service:vantage",
+    "team:vantage",
+    "managed-by:ops-datadog"
+  ],
+  "options": {
+    "notify_no_data": false,
+    "include_tags": false,
+    "thresholds": {
+      "critical": 6
+    }
+  },
+  "priority": 3
+}

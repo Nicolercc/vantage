@@ -18,7 +18,8 @@
 		"typecheck": "pnpm run typecheck:libs && pnpm -r --filter \"./artifacts/**\" --filter \"./scripts\" --if-present run typecheck",
 		"test": "pnpm -r --if-present run test",
 		"codegen": "pnpm --filter @workspace/api-spec run codegen",
-		"lint": "eslint ."
+		"lint": "eslint .",
+		"ops:datadog": "pnpm --filter @workspace/scripts run datadog"
 	},
 	"private": true,
 	"devDependencies": {

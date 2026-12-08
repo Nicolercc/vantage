@@ -1,0 +1,15 @@
+{
+  "name": "Vantage: cost per day",
+  "type": "composite",
+  "query": "{{monitor:Vantage: cost up on last week}} && {{monitor:Vantage: cost above a dollar a day}}",
+  "message": "Model spend in the last day is more than twice the same day a week before (the design's trailing seven-day mean cannot be expressed in a monitor), and above $1.\n\nFirst response: check retry counts and writer attempts.",
+  "tags": [
+    "service:vantage",
+    "team:vantage",
+    "managed-by:ops-datadog"
+  ],
+  "options": {
+    "notify_no_data": false
+  },
+  "priority": 3
+}

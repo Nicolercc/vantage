@@ -48,7 +48,7 @@ export function briefFor(state: BriefState, { key, input }: Resolved, options: O
     const generate = async () => {
       progress.open(key);
       try {
-        const brief = await buildBrief(input, (event) => progress.publish(key, event), { requestId: options.requestId });
+        const brief = await buildBrief(input, (event) => progress.publish(key, event), { requestId: options.requestId, origin: options.background ? "warmup" : "reader" });
         await store.save(key, brief);
         return brief;
       } finally {

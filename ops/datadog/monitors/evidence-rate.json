@@ -1,0 +1,19 @@
+{
+  "name": "Vantage: evidence concentrated on many briefs",
+  "type": "metric alert",
+  "query": "sum(last_1d):sum:vantage.evidence.briefs{concentrated:true}.as_count() / sum:vantage.evidence.briefs{*}.as_count() > 0.2",
+  "message": "Part of 'Vantage: evidence narrowing'. Not routed on its own.",
+  "tags": [
+    "service:vantage",
+    "team:vantage",
+    "managed-by:ops-datadog"
+  ],
+  "options": {
+    "notify_no_data": false,
+    "include_tags": false,
+    "thresholds": {
+      "critical": 0.2
+    }
+  },
+  "priority": 3
+}

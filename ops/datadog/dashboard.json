@@ -1,0 +1,119 @@
+{
+  "title": "Vantage: briefs and trust",
+  "layout_type": "ordered",
+  "description": "Managed by pnpm ops:datadog from ops/datadog/dashboard.json. Edit the file, not the UI.",
+  "widgets": [
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "Verifier coverage, readers (share of generations with claims that were verified)",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "sum:vantage.generations{verification:verified,origin:reader}.as_count() / sum:vantage.generations{!verification:no_claims,origin:reader}.as_count()",
+            "display_type": "line"
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "Generations by verification",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "sum:vantage.generations{*} by {verification,origin}.as_count()",
+            "display_type": "bars"
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "Briefs served from cache or store, beside generations",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "sum:vantage.brief.served{*} by {source}.as_count()",
+            "display_type": "bars"
+          },
+          {
+            "q": "sum:vantage.generations{*}.as_count()",
+            "display_type": "bars"
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "News search status",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "sum:vantage.retrieval.news_search{*} by {status}.as_count()",
+            "display_type": "bars"
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "Briefs with concentrated evidence (share)",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "sum:vantage.evidence.briefs{concentrated:true}.as_count() / sum:vantage.evidence.briefs{*}.as_count()",
+            "display_type": "line"
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "Model cost, dollars",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "sum:vantage.cost.usd{*}.as_count()",
+            "display_type": "bars"
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "Cost per generated brief, dollars",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "sum:vantage.cost.usd{*}.as_count() / sum:vantage.generations{*}.as_count()",
+            "display_type": "line"
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "timeseries",
+        "title": "LLM spans exported and withheld over budget",
+        "show_legend": true,
+        "requests": [
+          {
+            "q": "sum:vantage.llmobs.spans_exported{*}.as_count()",
+            "display_type": "bars"
+          },
+          {
+            "q": "sum:vantage.llmobs.spans_over_budget{*}.as_count()",
+            "display_type": "bars"
+          }
+        ]
+      }
+    }
+  ]
+}

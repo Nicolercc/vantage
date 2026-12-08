@@ -1,0 +1,20 @@
+{
+  "name": "Vantage verifier coverage",
+  "type": "metric",
+  "description": "Reader generations (origin:reader; the Today warm-up is left out) whose claims the verifier checked, among those that had claims to check. A brief with no claims is not counted either way. Target from docs/observability.md; Datadog's nearest timeframe to 28 days is 30.",
+  "query": {
+    "numerator": "sum:vantage.generations{verification:verified,origin:reader}.as_count()",
+    "denominator": "sum:vantage.generations{!verification:no_claims,origin:reader}.as_count()"
+  },
+  "thresholds": [
+    {
+      "timeframe": "30d",
+      "target": 99
+    }
+  ],
+  "tags": [
+    "service:vantage",
+    "team:vantage",
+    "managed-by:ops-datadog"
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "name": "Vantage: span budget",
+  "type": "metric alert",
+  "query": "sum(last_1w):sum:vantage.llmobs.spans_exported{*}.as_count() > 933",
+  "message": "LLM spans exported in the last seven days are on pace to use more than 80% of the monthly cap (5,000 x 0.8 x 7/30 = 933). Raise this threshold with DD_LLMOBS_MONTHLY_SPANS. Spans withheld over budget are counted in vantage.llmobs.spans_over_budget.\n\nFirst response: check traffic. Raise the budget; metrics and alerts are unaffected either way.",
+  "tags": [
+    "service:vantage",
+    "team:vantage",
+    "managed-by:ops-datadog"
+  ],
+  "options": {
+    "notify_no_data": false,
+    "include_tags": false,
+    "thresholds": {
+      "critical": 933
+    }
+  },
+  "priority": 3
+}

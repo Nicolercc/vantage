@@ -1,5 +1,5 @@
 import type { TrustSignal } from "../lib/telemetry";
-import { SIGNALS } from "./signal-names";
+import { METRICS, SIGNALS, type MetricName } from "./signal-names";
 
 /**
  * What a finished brief says about how far it can be trusted, as numbers a
@@ -61,4 +61,31 @@ export function trustSignals(brief: SignalBrief, stats: SignalStats, timings: Si
   // An unpriced call makes the total wrong, so no total is sent.
   if (timings.costUsd !== null) signals.push({ name: SIGNALS.costUsd, value: timings.costUsd });
   return signals;
+}
+
+/** Above this share of kept quotes from one outlet, a brief counts as concentrated. */
+export const CONCENTRATED_SHARE = 0.7;
+/** Fewer kept quotes than this say little about concentration, so such briefs are not counted. */
+export const MIN_QUOTES_FOR_CONCENTRATION = 4;
+
+/**
+ * The per-brief counters alerts are computed from. Metrics, unlike traces,
+ * are never capped and are kept for months. Values are fixed words only.
+ */
+export function alertCounts(
+  signals: TrustSignal[],
+  retrieval: Array<{ provider: string; status: string }>,
+  newsSearchProvider: string,
+): Array<{ name: MetricName; tags: Record<string, string> }> {
+  const value = (name: string) => signals.find((s) => s.name === name)?.value;
+  const out: Array<{ name: MetricName; tags: Record<string, string> }> = [
+    { name: METRICS.generations, tags: { verification: String(value(SIGNALS.verificationStatus)) } },
+  ];
+  const news = retrieval.find((r) => r.provider === newsSearchProvider);
+  if (news) out.push({ name: METRICS.newsSearch, tags: { status: news.status } });
+  const quotes = Number(value(SIGNALS.evidenceKeptQuotes) ?? 0);
+  if (quotes >= MIN_QUOTES_FOR_CONCENTRATION) {
+    out.push({ name: METRICS.evidenceBriefs, tags: { concentrated: String(Number(value(SIGNALS.evidenceTopOutletShare)) > CONCENTRATED_SHARE) } });
+  }
+  return out;
 }
