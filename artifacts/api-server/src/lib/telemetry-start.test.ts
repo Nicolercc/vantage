@@ -5,12 +5,13 @@ import { logger } from "./logger";
 import { getMetrics, resetMetrics } from "./metrics";
 import { getTelemetry, noopTelemetry, resetTelemetry } from "./telemetry";
 import { DatadogTelemetry } from "./telemetry-datadog";
+import { privacyProcessor } from "./telemetry-privacy";
 import { flushWithin, startTelemetry, type Tracer } from "./telemetry-start";
 
 const on = loadConfig({ NODE_ENV: "production", ANTHROPIC_API_KEY: "k", DD_LLMOBS_ENABLED: "true", DD_API_KEY: "dd-key", DD_VERSION: "abc123" }).config.telemetry;
 const off = loadConfig({ NODE_ENV: "production", ANTHROPIC_API_KEY: "k" }).config.telemetry;
 
-function fakeTracer({ processor = true } = {}) {
+function fakeTracer({ processor = true, registerThrows = false } = {}) {
   const init = vi.fn();
   const use = vi.fn();
   const llmobs = {
@@ -19,9 +20,11 @@ function fakeTracer({ processor = true } = {}) {
     exportSpan: vi.fn(),
     submitEvaluation: vi.fn(),
     flush: vi.fn(),
-    ...(processor ? { registerProcessor: vi.fn() } : {}),
+    ...(processor
+      ? { registerProcessor: vi.fn(() => { if (registerThrows) throw new Error("Only one user span processor can be registered."); }) }
+      : {}),
   };
-  return { tracer: { init, use, llmobs } as unknown as Tracer, init, use };
+  return { tracer: { init, use, llmobs } as unknown as Tracer, init, use, llmobs };
 }
 
 afterEach(() => {
@@ -40,7 +43,7 @@ describe("starting telemetry", () => {
 
   it("starts agentless, with every integration off, and swaps in Datadog", async () => {
     vi.spyOn(logger, "info").mockImplementation(() => undefined);
-    const { tracer, init, use } = fakeTracer();
+    const { tracer, init, use, llmobs } = fakeTracer();
     expect(await startTelemetry(on, { DD_API_KEY: "dd-key" }, async () => tracer)).toBe(true);
     expect(init).toHaveBeenCalledTimes(1);
     expect(init.mock.calls[0]![0]).toEqual({
@@ -53,6 +56,9 @@ describe("starting telemetry", () => {
     });
     // No model-client integration is switched back on.
     expect(use).not.toHaveBeenCalled();
+    // The privacy processor is registered, after init: before it, llmobs is a no-op.
+    expect(llmobs.registerProcessor).toHaveBeenCalledWith(privacyProcessor);
+    expect(init.mock.invocationCallOrder[0]!).toBeLessThan(llmobs.registerProcessor!.mock.invocationCallOrder[0]!);
     expect(getTelemetry()).toBeInstanceOf(DatadogTelemetry);
     expect(getMetrics().enabled).toBe(true);
   });
@@ -75,6 +81,26 @@ describe("starting telemetry", () => {
     // Never started at all, so no writer or timer is left running.
     expect(init).not.toHaveBeenCalled();
     expect(String(error.mock.calls[0]![0])).toMatch(/registerProcessor/);
+    expect(getTelemetry()).toBe(noopTelemetry);
+  });
+});
+
+describe("a global input_kind in DD_TAGS", () => {
+  it("keeps telemetry off: only the code may label a span", async () => {
+    const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    const load = vi.fn();
+    expect(await startTelemetry(on, { DD_TAGS: "team:news,input_kind:link" }, load)).toBe(false);
+    expect(load).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a processor that cannot be registered", () => {
+  it("leaves telemetry off, so no span is ever sent unprocessed", async () => {
+    const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    const { tracer } = fakeTracer({ registerThrows: true });
+    expect(await startTelemetry(on, {}, async () => tracer)).toBe(false);
+    expect(error).toHaveBeenCalledTimes(1);
     expect(getTelemetry()).toBe(noopTelemetry);
   });
 });

@@ -59,6 +59,10 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/vantage_test
 
+      # What dd-trace really sends for a pasted and a linked brief, captured on localhost. No key.
+      - name: Telemetry privacy export
+        run: pnpm --filter @workspace/api-server run test:privacy-export
+
   # The built site in a real browser, at a phone and a desktop size, with the
   # API mocked: accessibility (axe, WCAG 2.1 AA), no sideways scroll, 44px
   # touch targets, no text under 13px, shared left edges and console errors.

@@ -284,4 +284,27 @@ describe("Datadog telemetry", () => {
       expect(tagsOf(fake.spans[0]!)).toMatchObject({ pass: "rewrites", model: "m", input_kind: "topic" });
     });
   });
+
+  it("sends only allowed tag keys with scalar values", async () => {
+    const fake = fakeLlmObs();
+    const t = new DatadogTelemetry(fake.llmobs);
+    await withInputKind("topic", () =>
+      t.task("x", { status: "ok", headline: "a reader's words", candidates: { nested: true } } as never, async () => {
+        t.tag({ kept: 2, api_key: "secret" } as never);
+      }),
+    );
+    const tags = tagsOf(fake.spans[0]!);
+    expect(tags).toMatchObject({ status: "ok", kept: 2, input_kind: "topic", outcome: "ok" });
+    for (const key of ["headline", "candidates", "api_key"]) expect(tags).not.toHaveProperty(key);
+  });
+
+  it("sends an error's class only when it is an identifier", async () => {
+    const fake = fakeLlmObs();
+    const t = new DatadogTelemetry(fake.llmobs);
+    class Named extends Error {}
+    Object.defineProperty(Named, "name", { value: "Residents said the water point" });
+    await expect(withInputKind("pasted", () => t.task("x", {}, async () => Promise.reject(new Named("m"))))).rejects.toBeInstanceOf(Named);
+    expect(tagsOf(fake.spans[0]!)).toMatchObject({ outcome: "error", error_class: "Error" });
+    expect(JSON.stringify(fake.spans)).not.toContain("water point");
+  });
 });

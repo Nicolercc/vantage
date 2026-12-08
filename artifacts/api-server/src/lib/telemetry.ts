@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { Message } from "./telemetry-privacy";
 import type { SignalName } from "../brief/signal-names";
 
 /**
@@ -39,11 +40,30 @@ export const TAG_KEYS = {
   pinned: "pinned",
   disagreed: "disagreed",
   skipped: "skipped",
+  errorClass: "error_class",
 } as const;
 
 export type TagKey = (typeof TAG_KEYS)[keyof typeof TAG_KEYS];
 export type Tags = Partial<Record<TagKey, string | number | boolean>>;
 export const ALLOWED_TAG_KEYS: ReadonlySet<TagKey> = new Set(Object.values(TAG_KEYS));
+
+/** Free text has no place in a tag: `reasons` is a list of fixed phrases, every other string a short token. */
+const TOKEN = /^[A-Za-z0-9_.:-]{1,64}$/;
+const PHRASES = /^[A-Za-z0-9 _;:-]{0,200}$/;
+
+/**
+ * Only known keys, with numbers, booleans or short tokens, leave. dd-trace's
+ * processor cannot filter tags, so this is applied wherever a tag is handed to it.
+ */
+export function allowedTags(tags: Record<string, unknown>): Tags {
+  const out: Record<string, string | number | boolean> = {};
+  for (const [key, value] of Object.entries(tags)) {
+    if (!ALLOWED_TAG_KEYS.has(key as TagKey)) continue;
+    if ((typeof value === "number" && Number.isFinite(value)) || typeof value === "boolean") out[key] = value;
+    else if (typeof value === "string" && (key === TAG_KEYS.reasons ? PHRASES : TOKEN).test(value)) out[key] = value;
+  }
+  return out as Tags;
+}
 
 export type InputKind = "topic" | "link" | "pasted";
 export type SpanKind = "workflow" | "task" | "tool" | "llm";
@@ -99,6 +119,15 @@ export function toSpan(input: SpanInput): ExportedInput {
 /** A model's answer can quote the article it was given, so it is withheld on the same terms as the input. */
 export function toSpanOutput(output: string | undefined): string | undefined {
   return canSendText() ? output : undefined;
+}
+
+/** The messages an LLM span sends, built one way for every implementation. */
+export function llmMessages(input: SpanInput, output: string | undefined): { input: Message[]; output: Message[] } {
+  const answer = toSpanOutput(output);
+  return {
+    input: [{ role: "user", content: JSON.stringify(toSpan(input)) }],
+    output: answer !== undefined ? [{ role: "assistant", content: answer }] : [],
+  };
 }
 
 export type LlmResult<T> = { value: T; output?: string; usage?: { inputTokens: number; outputTokens: number } };
