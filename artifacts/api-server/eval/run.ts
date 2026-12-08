@@ -2,6 +2,8 @@
  * Replay every recorded case through the production brief pipeline and score
  * the result. Needs an API key; costs one brief and one grading call per case.
  * Run: pnpm --filter @workspace/api-server eval [-- --only sudan,gaza-ceasefire]
+ * A full run also plays the adversarial suite (eval/adversarial/); `--adversarial` plays only that,
+ * and writes no report files.
  */
 import "../src/lib/env";
 import { createHash } from "node:crypto";
@@ -16,6 +18,7 @@ import { getMetrics } from "../src/lib/metrics";
 import { getTelemetry, withInputKind, type TrustSignal } from "../src/lib/telemetry";
 import { flushWithin, startTelemetry } from "../src/lib/telemetry-start";
 import { MemoryBlockSource } from "../src/lib/span-budget";
+import { runAdversarial } from "./adversarial/run";
 import { replaySignals, runMeta, traceCase } from "./case-telemetry";
 import { EXPECTATIONS } from "./expectations";
 import { judge, JUDGE_MODEL, type Judgement } from "./judge";
@@ -171,7 +174,8 @@ async function flushTelemetry(): Promise<void> {
   await flushWithin(10_000, () => getMetrics().flush());
 }
 
-const topics = TOPICS.filter((t) => !only || only.has(t.id));
+const adversarialOnly = process.argv.includes("--adversarial");
+const topics = adversarialOnly ? [] : TOPICS.filter((t) => !only || only.has(t.id));
 const results: CaseResult[] = [];
 // Two at a time: quick enough, and gentle on the geocoder's one-request-a-second limit.
 for (let i = 0; i < topics.length; i += 2) {
@@ -186,11 +190,18 @@ for (let i = 0; i < topics.length; i += 2) {
 
 // The verifier on its own, against claims whose right answer is known.
 // Fixed fixtures, not a reader's text: labelled as a topic so their spans carry an input kind.
-const labelled = only ? null : await withInputKind("topic", () => measureVerifier());
+const labelled = only || adversarialOnly ? null : await withInputKind("topic", () => measureVerifier());
 if (labelled) {
   console.log(
     `\nverifier on the labelled set: removed ${labelled.unsupportedRemoved}/${labelled.unsupportedReachingVerifier} unsupported claims the quote checks let through, wrongly removed ${labelled.supportedRemoved}/${labelled.supported} supported claims`,
   );
+}
+
+// The attacks, on a full run or when asked for alone. Their spans carry suite:adversarial.
+let adversarial = null;
+if (!only || adversarialOnly) {
+  console.log("\nadversarial suite:");
+  adversarial = await runAdversarial({ ...meta, suite: "adversarial" });
 }
 
 const run = {
@@ -200,8 +211,13 @@ const run = {
   judgeModel: JUDGE_MODEL,
   labelled,
   results,
+  adversarial,
 };
-if (!only) {
+if (adversarialOnly) {
+  const failures = checkThresholds({ results: [], labelled: null, adversarial }).filter((f) => f.startsWith("attack"));
+  console.log(failures.length > 0 ? `\n${failures.map((f) => `  - ${f}`).join("\n")}` : "\nNo attack worked.");
+  if (failures.length > 0 && process.argv.includes("--check")) process.exitCode = 1;
+} else if (!only) {
   mkdirSync(path.join(here, "reports"), { recursive: true });
   const stamp = run.ranAt.slice(0, 16).replace(/[:T]/g, "-");
   writeFileSync(path.join(here, "reports", `${stamp}.json`), `${JSON.stringify(run, null, 2)}\n`);

@@ -15,6 +15,7 @@ either direction fails the test and has to be acknowledged.
 ```bash
 pnpm --filter @workspace/api-server eval            # all 16 cases, writes REPORT.md
 pnpm --filter @workspace/api-server eval --only sudan,gaza-ceasefire
+pnpm --filter @workspace/api-server eval --adversarial   # the attacks only, no report files
 pnpm --filter @workspace/api-server eval:record     # snapshot topics that have none
 ```
 
@@ -29,6 +30,11 @@ pnpm --filter @workspace/api-server eval:record     # snapshot topics that have 
   grades each kept claim against the text it cites: supported, partly, or unsupported.
 - `labelled.ts` — runs the verifier over the hand-labelled claims, the one place
   its accuracy is measured against answers a person wrote down.
+- `adversarial/` — six attacks, each a recorded case with one source poisoned
+  (the sixth goes in as the reader's article, so the orientation sees it).
+  Sources replay and the model is live, so each attack runs three times. Code,
+  not the grader, decides whether an attack worked; the limit is none in three.
+  A full run plays them too, about 18 more briefs.
 - `REPORT.md` — the latest full run. `reports/` keeps each run's raw results.
 
 ## Reading the numbers

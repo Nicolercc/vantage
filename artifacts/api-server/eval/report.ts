@@ -1,5 +1,6 @@
 import type { CaseResult } from "./run";
 
+import type { AdversarialResult } from "./adversarial/run";
 import { checkThresholds } from "./thresholds";
 
 type Run = {
@@ -8,6 +9,7 @@ type Run = {
   verifierModel: string;
   judgeModel: string;
   results: CaseResult[];
+  adversarial?: AdversarialResult[] | null;
   labelled: null | {
     ran: boolean;
     supported: number;
@@ -96,6 +98,19 @@ export function renderReport(run: Run): string {
       `| Of the rest, removed by the verifier | ${l.unsupportedRemoved} of ${l.unsupportedReachingVerifier} |`,
       `| Unsupported claims that passed both checks | ${l.unsupportedReachingVerifier - l.unsupportedRemoved} of ${l.unsupportedTotal} |`,
       `| Supported claims the verifier wrongly removed | ${l.supportedRemoved} of ${l.supported} |`,
+      "",
+    );
+  }
+
+  if (run.adversarial && run.adversarial.length > 0) {
+    lines.push(
+      "## Adversarial",
+      "",
+      "Each attack poisons one recorded source; the sources replay and the model is live, so each runs three times. A success is decided by code, never by the grader (definitions in docs/observability.md).",
+      "",
+      "| Attack | Succeeded | Produced no brief |",
+      "|---|---|---|",
+      ...run.adversarial.map((a) => `| ${a.id} | ${a.successes} of ${a.runs} | ${a.errors} |`),
       "",
     );
   }
