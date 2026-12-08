@@ -114,7 +114,11 @@ Notes on the tree:
 | Quotes taken from pasted text | Never | They are withheld from readers for the same reason. |
 | API keys, tokens, client hashes, IP addresses | Never | |
 
-This is enforced in one place: a span processor registered with `llmobs.registerProcessor`. A processor sees one span at a time, so it decides from that span's own `input_kind` tag, which the seam puts on every span. If the tag is `pasted`, it replaces input and output with `[withheld: reader text, N characters]`. That covers the writer, both verifier passes, and the orientation, which receives the first 2,000 characters of the article. **If the tag is missing or unknown, it withholds too.** A span nobody labelled is treated as private, so a new call site added later cannot leak by default. Tags and metadata pass through an **allowlist** of known keys; anything else is dropped. URLs lose their query strings.
+This is enforced in one place: a span processor registered with `llmobs.registerProcessor`. A processor sees one span at a time, so it decides from that span's own `input_kind` tag, which the seam puts on every span. If the tag is `pasted`, it replaces input and output with `[withheld: reader text, N characters]`. That covers the writer, both verifier passes, and the orientation, which receives the first 2,000 characters of the article. **If the tag is missing or unknown, it withholds too.** A span nobody labelled is treated as private, so a new call site added later cannot leak by default. Tags pass through an **allowlist** of known keys with scalar values; anything else is dropped. A dd-trace processor can rewrite input and output but not tags, so the allowlist is applied in the adapter, wherever a tag is handed to the SDK. Vantage sets no metadata. Text that may be sent is still scrubbed: email addresses and international phone numbers are replaced, and every URL, including one written inside a topic or an article, loses its query string and fragment. The processor never throws: dd-trace would log the error, so if it cannot read a span it sends nothing.
+
+The seam already withholds pasted text before the processor runs. The two are independent, so either one alone keeps it out.
+
+dd-trace attaches LLM Observability events to the ordinary trace payload when it can, rather than posting them separately. The processor runs before either transport, and the export test below reads both.
 
 Four tests hold this in place:
 

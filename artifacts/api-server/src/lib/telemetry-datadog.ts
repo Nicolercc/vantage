@@ -1,9 +1,9 @@
 import { logger } from "./logger";
 import {
+  allowedTags,
   isAbort,
+  llmMessages,
   spanContext,
-  toSpan,
-  toSpanOutput,
   type LlmCall,
   type LlmResult,
   type SpanKind,
@@ -34,7 +34,9 @@ let nextId = 1;
 /** Never lets reading an error replace it. */
 function errorClass(err: unknown): string {
   try {
-    return err instanceof Error ? err.constructor.name : typeof err;
+    const name = err instanceof Error ? err.constructor.name : typeof err;
+    // A class name can be set at run time; anything that is not an identifier is not sent.
+    return /^[A-Za-z_$][\w$]{0,63}$/.test(name) ? name : "Error";
   } catch {
     return "unknown";
   }
@@ -87,7 +89,7 @@ export class DatadogTelemetry implements Telemetry {
     const ref: SpanRef = Object.freeze({ id: `dd-${nextId++}`, kind, name });
     // input_kind comes from the async context only: a caller's tag must not stand in for it.
     const { input_kind: _ignored, ...rest } = tags;
-    const spanTags = { ...rest, ...(store?.inputKind ? { input_kind: store.inputKind } : {}) };
+    const spanTags = allowedTags({ ...rest, ...(store?.inputKind ? { input_kind: store.inputKind } : {}) });
 
     let outcome: Promise<T> | undefined;
     // Once only: an SDK that calls back twice must not run the work twice.
@@ -112,7 +114,7 @@ export class DatadogTelemetry implements Telemetry {
           (err: unknown) => {
             this.open_.delete(ref.id);
             this.safe("annotate", () =>
-              this.llmobs.annotate(span, { tags: { outcome: isAbort(err) ? "cancelled" : "error", error_class: errorClass(err) } }),
+              this.llmobs.annotate(span, { tags: allowedTags({ outcome: isAbort(err) ? "cancelled" : "error", error_class: errorClass(err) }) }),
             );
           },
         );
@@ -151,10 +153,10 @@ export class DatadogTelemetry implements Telemetry {
         const result = await fn();
         if (span !== undefined) {
           this.safe("annotate", () => {
-            const output = toSpanOutput(result.output);
+            const sent = llmMessages(call.input, result.output);
             this.llmobs.annotate(span, {
-              inputData: [{ role: "user", content: JSON.stringify(toSpan(call.input)) }],
-              ...(output !== undefined ? { outputData: [{ role: "assistant", content: output }] } : {}),
+              inputData: sent.input,
+              ...(sent.output.length > 0 ? { outputData: sent.output } : {}),
               ...(result.usage ? { metrics: { inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens } } : {}),
             });
           });
@@ -171,7 +173,7 @@ export class DatadogTelemetry implements Telemetry {
       if (span === undefined) return;
       // input_kind is the context's alone; a caller cannot change it after the span opened.
       const { input_kind: _ignored, ...rest } = tags;
-      this.llmobs.annotate(span, { tags: rest });
+      this.llmobs.annotate(span, { tags: allowedTags(rest) });
     });
   }
   evaluate(target: SpanRef, signals: TrustSignal[]): void {

@@ -3,12 +3,13 @@ import { logger } from "./logger";
 import { Metrics, setMetrics } from "./metrics";
 import { resetTelemetry, setTelemetry } from "./telemetry";
 import { DatadogTelemetry, type LlmObs } from "./telemetry-datadog";
+import { privacyProcessor } from "./telemetry-privacy";
 
 /** What this module needs from `dd-trace`'s default export. */
 export type Tracer = {
   init(options: Record<string, unknown>): unknown;
   use?(...args: unknown[]): unknown;
-  llmobs: LlmObs & { registerProcessor?: unknown };
+  llmobs: LlmObs & { registerProcessor?: (processor: typeof privacyProcessor) => void };
 };
 
 const loadDdTrace = async (): Promise<Tracer> => (await import("dd-trace")).default as unknown as Tracer;
@@ -25,6 +26,13 @@ export async function startTelemetry(
   load: () => Promise<Tracer> = loadDdTrace,
 ): Promise<boolean> {
   if (!telemetry.enabled || !telemetry.apiKeyPresent) return false;
+
+  // dd-trace merges DD_TAGS into every span's tags, where the processor reads input_kind. A global one
+  // would relabel spans nobody labelled, so telemetry does not start with it set.
+  if (/(^|[\s,])input_kind:/.test(env["DD_TAGS"] ?? "")) {
+    logger.error("telemetry: DD_TAGS sets input_kind, which only the code may set; telemetry stays off");
+    return false;
+  }
 
   let tracer: Tracer;
   try {
@@ -59,6 +67,14 @@ export async function startTelemetry(
     });
   } catch (err) {
     logger.error({ errorClass: err instanceof Error ? err.name : typeof err }, "telemetry: dd-trace could not be started; telemetry stays off");
+    return false;
+  }
+
+  // After init: before it, dd-trace's llmobs is a no-op that would drop the processor silently.
+  try {
+    tracer.llmobs.registerProcessor!(privacyProcessor);
+  } catch (err) {
+    logger.error({ errorClass: err instanceof Error ? err.name : typeof err }, "telemetry: the privacy processor could not be registered; telemetry stays off");
     return false;
   }
 

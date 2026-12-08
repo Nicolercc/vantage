@@ -14,6 +14,7 @@
     "start:prod": "NODE_ENV=production node --enable-source-maps ./dist/index.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
+    "test:privacy-export": "tsx --test src/test/privacy-export.ts",
     "eval:record": "tsx eval/record.ts",
     "eval": "tsx eval/run.ts",
     "eval:review": "tsx eval/review.ts"
