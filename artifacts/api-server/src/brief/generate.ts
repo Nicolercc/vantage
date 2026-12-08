@@ -3,10 +3,13 @@ import { anthropic } from "@workspace/integrations-anthropic-ai";
 import { ExploreConflictResponse } from "@workspace/api-zod";
 import { newBriefId } from "../lib/brief-store";
 import { AppError } from "../lib/errors";
-import { recordModelCall } from "../lib/ledger";
+import { meterCosts, recordModelCall } from "../lib/ledger";
+import { getMetrics } from "../lib/metrics";
+import { METRICS } from "./signal-names";
+import { trustSignals, type SignalBrief, type SignalStats, type SignalTimings } from "./signals";
 import { classifyModelError, noteModelFailure, noteModelSuccess } from "../lib/model-health";
 import { logger } from "../lib/logger";
-import { getTelemetry, withInputKind, type InputKind, type SpanInput } from "../lib/telemetry";
+import { getTelemetry, withInputKind, type InputKind, type SpanInput, type SpanRef } from "../lib/telemetry";
 import { NEVER, until } from "./abort";
 import { GEOCODER_BUDGET_MS, locateBrief } from "./geocode";
 import { extractJSON, normalizeLatLng, tryExtractJsonFallback, uniqueActors, normalizeGlossary } from "./json";
@@ -306,13 +309,15 @@ const inputKindOf = (input: BriefInput): InputKind => (!input.article ? "topic" 
 export function buildBrief(input: BriefInput, onProgress: OnProgress = () => {}, options: { requestId?: string } = {}) {
   const briefId = newBriefId();
   return withInputKind(inputKindOf(input), () =>
-    getTelemetry().workflow("brief", { brief_id: briefId, ...(options.requestId ? { request_id: options.requestId } : {}) }, () =>
-      runBrief(input, onProgress, briefId),
+    getTelemetry().workflow("brief", { brief_id: briefId, ...(options.requestId ? { request_id: options.requestId } : {}) }, (span) =>
+      runBrief(input, onProgress, briefId, span),
     ),
   );
 }
 
-async function runBrief(input: BriefInput, onProgress: OnProgress, briefId: string) {
+async function runBrief(input: BriefInput, onProgress: OnProgress, briefId: string, span: SpanRef) {
+  const started = Date.now();
+  const cost = meterCosts(briefId);
   const supplied: Candidate | undefined = input.article && {
     kind: "article",
     provider: "Reader",
@@ -338,9 +343,12 @@ async function runBrief(input: BriefInput, onProgress: OnProgress, briefId: stri
   const orientationStop = new AbortController();
   const orientationSignal = AbortSignal.any([stop.signal, orientationStop.signal]);
   let orientation: Orientation | null = null;
+  // getOrientation writes its cost before it settles, so once settled its cost is in the meter.
+  let orientationSettled = false;
   const work = (async () => {
     onProgress({ type: "stage", stage: "retrieving" });
     void getOrientation(input.article?.text.slice(0, 2000) ?? input.topic, briefId, orientationSignal).then((result) => {
+      orientationSettled = true;
       if (!result || orientationSignal.aborted) return;
       orientation = result;
       onProgress({ type: "orientation", orientation: result });
@@ -349,6 +357,13 @@ async function runBrief(input: BriefInput, onProgress: OnProgress, briefId: stri
     onProgress({ type: "sources", sources: coverage.sources.map(toPublicSource), retrieval: coverage.retrieval });
     const { brief, stats } = await generateFromCoverage(coverage, { topic: input.topic, hasArticle: Boolean(supplied) }, onProgress, stop.signal, briefId);
     getTelemetry().tag({ attempt: stats.attempts });
+    // Past the deadline the reader got an error: grading this brief as served would be wrong.
+    if (!stop.signal.aborted) sendSignals(span, brief, stats, {
+      durationMs: Date.now() - started,
+      deadlineMs: BRIEF_DEADLINE_MS,
+      costUsd: cost.usd(),
+      costComplete: orientationSettled,
+    });
     return { ...brief, orientation };
   })();
   try {
@@ -356,6 +371,19 @@ async function runBrief(input: BriefInput, onProgress: OnProgress, briefId: stri
   } finally {
     orientationStop.abort();
     clearTimeout(timer);
+    cost.stop();
+  }
+}
+
+/** Grades the brief on its own span, while that span is open. Telemetry is optional: this never throws into the brief. */
+function sendSignals(span: SpanRef, brief: SignalBrief, stats: SignalStats, timings: SignalTimings): void {
+  try {
+    const signals = trustSignals(brief, stats, timings);
+    getTelemetry().evaluate(span, signals);
+    if (timings.costUsd !== null) getMetrics().count(METRICS.costUsd, timings.costUsd);
+  } catch {
+    // No detail from the error: even reading its name could throw, and this must not.
+    logger.warn("trust signals not sent");
   }
 }
 
